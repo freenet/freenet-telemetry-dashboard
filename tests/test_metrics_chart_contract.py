@@ -43,10 +43,27 @@ def test_every_series_key_the_chart_reads_is_emitted(srv):
     for i in range(6):
         srv.process_record(make_record("get_terminal", t + i, tx_id=f"g-{i}",
                                        outcome="success", is_sub_op=False))
-    point = srv.get_metrics_timeseries()["series"][-1]
+    payload = srv.get_metrics_timeseries()
+    point = payload["series"][-1]
 
     unknown = series_keys_read_by_client() - set(point) - {"t"}
     assert not unknown, f"js/metrics.js reads keys the server never sends: {sorted(unknown)}"
+
+    src = js_source()
+    assert "data.hosting_evictions" in src
+    assert "data.contract_durability" in src
+    ev_keys = set(re.findall(r"\bev\.([A-Za-z0-9_]{3,})\b", src))
+    dur_keys = set(re.findall(r"\bdur\.([A-Za-z0-9_]{3,})\b", src))
+    assert ev_keys, "expected js/metrics.js to read hosting_evictions keys off `ev`"
+    assert dur_keys, "expected js/metrics.js to read contract_durability keys off `dur`"
+    assert ev_keys <= set(payload["hosting_evictions"]), (
+        f"js/metrics.js reads unknown hosting_evictions keys: "
+        f"{sorted(ev_keys - set(payload['hosting_evictions']))}"
+    )
+    assert dur_keys <= set(payload["contract_durability"]), (
+        f"js/metrics.js reads unknown contract_durability keys: "
+        f"{sorted(dur_keys - set(payload['contract_durability']))}"
+    )
 
 
 @pytest.mark.parametrize("key", [
