@@ -852,6 +852,238 @@ def record_metric(event_type, timestamp_ns, latency_ms=None, peer_id=None,
         b["sub_bad"] += 1
 
 
+MAX_TELEMETRY_COUNTER = 10**12
+MAX_SAFE_JS_INT = (1 << 53) - 1
+MAX_PEER_KEY_LEN = 128
+_HOSTING_WINDOW_NS = 24 * 60 * 60 * 1_000_000_000
+# 5-minute buckets give rolling 24h totals without dropping up to 4 hours at
+# every 4-hour metrics_buckets boundary (at most ~289 active buckets in memory).
+_HOSTING_EVICTION_BUCKET_NS = 5 * 60 * 1_000_000_000
+_DURABILITY_CACHE_TTL_S = 30.0
+_durability_cache = {"ts": 0.0, "db": None, "value": None}
+_hosting_evictions_since_ns = None
+# bucket_start_ns -> [idle_ttl, budget, cost, resident_overhead]
+hosting_eviction_buckets = {}
+
+
+def _hosting_bucket_key(timestamp_ns):
+    return (timestamp_ns // _HOSTING_EVICTION_BUCKET_NS) * _HOSTING_EVICTION_BUCKET_NS
+
+
+def _nonneg_int_or_none(val):
+    """Return bounded non-negative int for monotonic telemetry counters, else None."""
+    if (isinstance(val, bool) or not isinstance(val, int)
+            or val < 0 or val > MAX_TELEMETRY_COUNTER):
+        return None
+    return val
+
+
+def _counter_delta(prev, curr):
+    """Delta for a monotonic per-process counter, handling restart resets."""
+    if curr is None:
+        return 0
+    if prev is None:
+        return 0
+    return (curr - prev) if curr >= prev else curr
+
+
+def record_hosting_eviction_deltas(timestamp_ns, idle_delta=0, budget_delta=0,
+                                   cost_delta=0, resident_delta=0, now_ns=None):
+    """Record monotonic eviction counter deltas into a 5-minute rolling bucket."""
+    global _future_skew_drops
+    if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int):
+        return
+    if now_ns is None:
+        now_ns = int(time.time() * 1_000_000_000)
+    if timestamp_ns - now_ns > METRICS_MAX_FUTURE_SKEW_NS:
+        _future_skew_drops += 1
+        return
+    if timestamp_ns <= 0 or now_ns - timestamp_ns > _HOSTING_WINDOW_NS:
+        return
+    if not (idle_delta or budget_delta or cost_delta or resident_delta):
+        return
+    b_ts = _hosting_bucket_key(timestamp_ns)
+    vals = hosting_eviction_buckets.get(b_ts)
+    if vals is None:
+        vals = [0, 0, 0, 0]
+        hosting_eviction_buckets[b_ts] = vals
+    vals[0] = min(vals[0] + idle_delta, MAX_SAFE_JS_INT)
+    vals[1] = min(vals[1] + budget_delta, MAX_SAFE_JS_INT)
+    vals[2] = min(vals[2] + cost_delta, MAX_SAFE_JS_INT)
+    vals[3] = min(vals[3] + resident_delta, MAX_SAFE_JS_INT)
+
+
+def hosting_evictions_snapshot(now_ns=None):
+    """Build a bounded JSON-serializable snapshot of 24h eviction state for restart recovery."""
+    if now_ns is None:
+        now_ns = int(time.time() * 1_000_000_000)
+    cutoff_24h = now_ns - _HOSTING_WINDOW_NS
+    peers_snap = {
+        pk: entry for pk, entry in peer_hosting_evictions.items()
+        if entry.get("timestamp", 0) >= cutoff_24h
+    }
+    buckets_snap = {}
+    for b_ts, vals in hosting_eviction_buckets.items():
+        if b_ts + _HOSTING_EVICTION_BUCKET_NS <= cutoff_24h:
+            continue
+        if any(vals):
+            buckets_snap[str(b_ts)] = list(vals)
+    return {
+        "since_ns": _hosting_evictions_since_ns,
+        "peers": peers_snap,
+        "buckets": buckets_snap,
+    }
+
+
+def restore_hosting_evictions(snapshot, now_ns=None):
+    """Restore persisted 24h hosting eviction baselines and bucket deltas after restart."""
+    global _hosting_evictions_since_ns
+    if not isinstance(snapshot, dict):
+        return 0
+    if now_ns is None:
+        now_ns = int(time.time() * 1_000_000_000)
+    cutoff_24h = now_ns - _HOSTING_WINDOW_NS
+    restored = 0
+    for pk, entry in (snapshot.get("peers") or {}).items():
+        if (not isinstance(pk, str) or not pk or len(pk) > MAX_PEER_KEY_LEN
+                or not isinstance(entry, dict)):
+            continue
+        ts = entry.get("timestamp")
+        if (isinstance(ts, bool) or not isinstance(ts, int)
+                or ts < cutoff_24h or ts > now_ns + METRICS_MAX_FUTURE_SKEW_NS):
+            continue
+        if len(peer_hosting_evictions) >= MAX_TRACKED_HOSTING_PEERS:
+            break
+        peer_hosting_evictions[pk] = {
+            "timestamp": ts,
+            "idle_ttl_total": _nonneg_int_or_none(entry.get("idle_ttl_total")),
+            "budget_total": _nonneg_int_or_none(entry.get("budget_total")),
+            "cost_total": _nonneg_int_or_none(entry.get("cost_total")),
+            "resident_overhead_total": _nonneg_int_or_none(entry.get("resident_overhead_total")),
+            "contract_count": _nonneg_int_or_none(entry.get("contract_count")),
+        }
+        restored += 1
+    restored_buckets = 0
+    for b_ts_str, vals in (snapshot.get("buckets") or {}).items():
+        try:
+            b_ts = int(b_ts_str)
+        except (TypeError, ValueError):
+            continue
+        if (b_ts + _HOSTING_EVICTION_BUCKET_NS <= cutoff_24h
+                or b_ts > now_ns + METRICS_MAX_FUTURE_SKEW_NS):
+            continue
+        if not isinstance(vals, list) or len(vals) != 4:
+            continue
+        nums = [
+            v if (isinstance(v, int) and not isinstance(v, bool)
+                  and 0 <= v <= MAX_SAFE_JS_INT) else 0
+            for v in vals
+        ]
+        if any(nums):
+            aligned = _hosting_bucket_key(b_ts)
+            cur = hosting_eviction_buckets.get(aligned)
+            if cur is None:
+                cur = [0, 0, 0, 0]
+                hosting_eviction_buckets[aligned] = cur
+            for idx in range(4):
+                cur[idx] = min(cur[idx] + nums[idx], MAX_SAFE_JS_INT)
+            restored_buckets += 1
+    if restored > 0 or restored_buckets > 0:
+        since = snapshot.get("since_ns")
+        if isinstance(since, int) and not isinstance(since, bool) and 0 < since <= now_ns:
+            _hosting_evictions_since_ns = since
+    return restored
+
+
+def prune_stale_hosting_evictions(now_ns=None):
+    """Drop peer_hosting_evictions baselines and 5-minute buckets older than 24h."""
+    if now_ns is None:
+        now_ns = int(time.time() * 1_000_000_000)
+    cutoff_24h = now_ns - _HOSTING_WINDOW_NS
+    stale_peers = [
+        pk for pk, e in peer_hosting_evictions.items() if e.get("timestamp", 0) < cutoff_24h
+    ]
+    for pk in stale_peers:
+        del peer_hosting_evictions[pk]
+    stale_buckets = [
+        b_ts for b_ts in hosting_eviction_buckets
+        if b_ts + _HOSTING_EVICTION_BUCKET_NS <= cutoff_24h
+    ]
+    for b_ts in stale_buckets:
+        del hosting_eviction_buckets[b_ts]
+    return len(stale_peers)
+
+
+def get_hosting_evictions_summary(now_ns=None):
+    """Aggregate fleet-wide hosting eviction counters over the rolling last 24h."""
+    if now_ns is None:
+        now_ns = int(time.time() * 1_000_000_000)
+    cutoff_24h = now_ns - _HOSTING_WINDOW_NS
+    idle_24h = 0
+    budget_24h = 0
+    cost_24h = 0
+    resident_24h = 0
+    for b_ts, vals in hosting_eviction_buckets.items():
+        if b_ts + _HOSTING_EVICTION_BUCKET_NS <= cutoff_24h:
+            continue
+        idle_24h = min(idle_24h + vals[0], MAX_SAFE_JS_INT)
+        budget_24h = min(budget_24h + vals[1], MAX_SAFE_JS_INT)
+        cost_24h = min(cost_24h + vals[2], MAX_SAFE_JS_INT)
+        resident_24h = min(resident_24h + vals[3], MAX_SAFE_JS_INT)
+
+    reporting_peers = 0
+    idle_lifetime_sum = 0
+    for entry in peer_hosting_evictions.values():
+        if entry.get("timestamp", 0) < cutoff_24h:
+            continue
+        idle_val = entry.get("idle_ttl_total")
+        if idle_val is not None:
+            reporting_peers += 1
+            idle_lifetime_sum = min(idle_lifetime_sum + idle_val, MAX_SAFE_JS_INT)
+
+    since = _hosting_evictions_since_ns
+    if since is None or since > now_ns:
+        coverage_hours = 0.0
+    else:
+        coverage_hours = round(min(24.0, (now_ns - since) / 3_600_000_000_000), 1)
+
+    return {
+        "reporting_peers": reporting_peers,
+        "idle_ttl_24h": idle_24h,
+        "idle_ttl_lifetime_sum": idle_lifetime_sum,
+        "budget_24h": budget_24h,
+        "cost_24h": cost_24h,
+        "resident_overhead_24h": resident_24h,
+        "coverage_hours": coverage_hours,
+    }
+
+
+def get_cached_contract_durability_summary():
+    """Return contract durability summary, cached briefly to avoid per-connect DB scans."""
+    if not db._enabled or db.conn is None:
+        return db.get_contract_durability_summary()
+    now_mono = time.monotonic()
+    if (_durability_cache["db"] is db
+            and _durability_cache["value"] is not None
+            and (now_mono - _durability_cache["ts"]) < _DURABILITY_CACHE_TTL_S):
+        return _durability_cache["value"]
+    try:
+        summary = db.get_contract_durability_summary(raise_on_error=True)
+    except Exception:
+        # Do not cache transient SQLite errors (e.g. SQLITE_BUSY) as 30s of zeros.
+        return {
+            "window_days": 14,
+            "tracked_contracts": 0,
+            "missing_now": 0,
+            "missing_after_24h_idle": 0,
+            "recent_disappearances": [],
+        }
+    _durability_cache["ts"] = now_mono
+    _durability_cache["db"] = db
+    _durability_cache["value"] = summary
+    return summary
+
+
 def record_version(version_str, timestamp_ns):
     """Track when a new version first appears."""
     if version_str and version_str != "unknown" and version_str not in _seen_versions:
@@ -1052,6 +1284,8 @@ def get_metrics_timeseries():
     return {
         "series": series,
         "versions": [],
+        "hosting_evictions": get_hosting_evictions_summary(),
+        "contract_durability": get_cached_contract_durability_summary(),
     }
 
 
@@ -1314,6 +1548,11 @@ transfer_events = []
 # `resource_utilization` events; production (public-IP) peers only. Bounded by
 # the number of live production peers and pruned in cleanup_stale_peers().
 peer_resources = {}  # anon_ip -> {peer, peer_id, ip_hash, location, timestamp, memory_*, cpu_*, cumulative_*}
+
+# Latest hosting eviction counters per production peer from `router_snapshot`
+# (freenet-core #6463). Bounded so long-lived churn cannot grow memory unbounded.
+MAX_TRACKED_HOSTING_PEERS = 5000
+peer_hosting_evictions = {}  # peer_key -> {timestamp, idle_ttl_total, budget_total, cost_total, resident_overhead_total, contract_count}
 
 # Pattern to parse peer strings like: "PeerId@IP:port (@ location)"
 PEER_PATTERN = re.compile(r'(\w+)@(\d+\.\d+\.\d+\.\d+):(\d+)\s*\(@\s*([\d.]+)\)')
@@ -2190,6 +2429,96 @@ def process_record(record, store_history=True):
             }
             peer_resources[anon] = sample
             return {"type": "resource", "event_type": "resource_utilization", **sample}
+        return None
+
+    # Hosting eviction counters from periodic `router_snapshot` events
+    # (freenet-core #6463). Like `resource_utilization`, router_snapshot has no
+    # this_peer/target IP in body and would be dropped by the display_ip guard.
+    # Resolve public IP from attrs["peer_id"] (full peer string or known peer_id).
+    elif event_type == "router_snapshot":
+        global _hosting_evictions_since_ns
+        if isinstance(timestamp, bool) or not isinstance(timestamp, int):
+            return None
+        now_ns = int(time.time() * 1_000_000_000)
+        if timestamp - now_ns > METRICS_MAX_FUTURE_SKEW_NS:
+            global _future_skew_drops
+            _future_skew_drops += 1
+            return None
+        if timestamp <= 0 or now_ns - timestamp > _HOSTING_WINDOW_NS:
+            return None
+
+        raw_peer_attr = attrs.get("peer_id", "")
+        if not isinstance(raw_peer_attr, str) or not raw_peer_attr:
+            return None
+        r_pid, r_ip, _r_loc = parse_peer_string(raw_peer_attr)
+        # Fall back to attrs_peer_id_to_ip / peer_id_to_ip when peer_id has no
+        # IP OR carries a private/local bind address (e.g. 192.168.x.x / 0.0.0.0)
+        # for a NATted production peer whose public IP is already known.
+        if not r_ip or not is_public_ip(r_ip):
+            r_pid = r_pid or canonical_peer_id(raw_peer_attr)
+            r_ip = attrs_peer_id_to_ip.get(r_pid) or peer_id_to_ip.get(r_pid)
+        if r_ip and is_public_ip(r_ip):
+            # Key by canonical peer identity (not shared IP) so multiple nodes
+            # behind one NAT/host IP do not overwrite each other's monotonic
+            # process counters and fabricate restart deltas.
+            peer_key = r_pid or anonymize_ip(r_ip)
+            if not peer_key or len(peer_key) > MAX_PEER_KEY_LEN:
+                return None
+            idle_total = _nonneg_int_or_none(body.get("hosting_idle_ttl_evictions_total"))
+            budget_total = _nonneg_int_or_none(body.get("hosting_budget_evictions_total"))
+            cost_total = _nonneg_int_or_none(body.get("hosting_cost_evictions_total"))
+            resident_total = _nonneg_int_or_none(body.get("hosting_resident_overhead_evictions_total"))
+            contract_count = _nonneg_int_or_none(body.get("hosting_contract_count"))
+            if (idle_total is not None or budget_total is not None
+                    or cost_total is not None or resident_total is not None):
+                prev = peer_hosting_evictions.get(peer_key)
+                if prev is not None and timestamp <= prev.get("timestamp", 0):
+                    return None
+                if prev is None and len(peer_hosting_evictions) >= MAX_TRACKED_HOSTING_PEERS:
+                    # O(1) recency-ordered eviction (dict preserves update order):
+                    # evict the oldest-seen peer unless it has a non-future timestamp
+                    # strictly newer than or equal to the newcomer (so a future-skewed
+                    # head cannot block honest newcomers).
+                    oldest_key = next(iter(peer_hosting_evictions))
+                    oldest_ts = peer_hosting_evictions[oldest_key].get("timestamp", 0)
+                    if oldest_ts <= now_ns and timestamp <= oldest_ts:
+                        return None
+                    del peer_hosting_evictions[oldest_key]
+                if _hosting_evictions_since_ns is None or timestamp < _hosting_evictions_since_ns:
+                    _hosting_evictions_since_ns = timestamp
+                if prev is not None:
+                    record_hosting_eviction_deltas(
+                        timestamp,
+                        idle_delta=_counter_delta(prev.get("idle_ttl_total"), idle_total),
+                        budget_delta=_counter_delta(prev.get("budget_total"), budget_total),
+                        cost_delta=_counter_delta(prev.get("cost_total"), cost_total),
+                        resident_delta=_counter_delta(
+                            prev.get("resident_overhead_total"), resident_total
+                        ),
+                        now_ns=now_ns,
+                    )
+                    # Move updated peer to the most-recent end in O(1).
+                    del peer_hosting_evictions[peer_key]
+                peer_hosting_evictions[peer_key] = {
+                    "timestamp": timestamp,
+                    "idle_ttl_total": (
+                        idle_total if idle_total is not None
+                        else (prev.get("idle_ttl_total") if prev else None)
+                    ),
+                    "budget_total": (
+                        budget_total if budget_total is not None
+                        else (prev.get("budget_total") if prev else None)
+                    ),
+                    "cost_total": (
+                        cost_total if cost_total is not None
+                        else (prev.get("cost_total") if prev else None)
+                    ),
+                    "resident_overhead_total": (
+                        resident_total if resident_total is not None
+                        else (prev.get("resident_overhead_total") if prev else None)
+                    ),
+                    "contract_count": contract_count,
+                }
         return None
 
     # Handle new subscription tree telemetry events (v0.1.70+)
@@ -3281,6 +3610,14 @@ async def periodic_cleanup():
         except Exception as e:
             print(f"[cleanup] Error snapshotting peer_lifecycle: {e}")
 
+        try:
+            now_ns = time.time_ns()
+            prune_stale_hosting_evictions(now_ns)
+            ev_snap = hosting_evictions_snapshot(now_ns)
+            db.set_meta("hosting_evictions", orjson.dumps(ev_snap).decode())
+        except Exception as e:
+            print(f"[cleanup] Error snapshotting hosting_evictions: {e}")
+
 
 async def tail_log():
     """Tail the telemetry log and broadcast new events.
@@ -3600,6 +3937,14 @@ async def load_initial_state():
     except Exception as e:
         print(f"Failed to restore peer_lifecycle: {e}", flush=True)
 
+    try:
+        saved_ev = db.get_meta("hosting_evictions")
+        if saved_ev:
+            restored_ev = restore_hosting_evictions(orjson.loads(saved_ev), time.time_ns())
+            print(f"Restored {restored_ev} hosting eviction baselines from DB snapshot", flush=True)
+    except Exception as e:
+        print(f"Failed to restore hosting_evictions: {e}", flush=True)
+
     if not TELEMETRY_LOG.exists():
         return
 
@@ -3677,6 +4022,12 @@ async def load_initial_state():
         final_offset = f.tell()
         db.flush()
         db.set_meta("ingest_offset", str(final_offset))
+        try:
+            now_ns = time.time_ns()
+            prune_stale_hosting_evictions(now_ns)
+            db.set_meta("hosting_evictions", orjson.dumps(hosting_evictions_snapshot(now_ns)).decode())
+        except Exception as e:
+            print(f"Failed to persist hosting_evictions after replay: {e}", flush=True)
 
     print(f"Loaded {count} records. Found {len(peers)} peers, {len(connections)} connections.", flush=True)
     print(f"History: {history_eligible} eligible, {history_stored} stored, {len(event_history)} in buffer", flush=True)

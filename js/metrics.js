@@ -157,6 +157,48 @@ function renderGetSummary(series) {
     return el;
 }
 
+function renderDurabilitySummary(hostingEvictions, contractDurability) {
+    const ev = hostingEvictions || {};
+    const dur = contractDurability || {};
+    const el = document.createElement('div');
+    el.className = 'get-health durability-health';
+
+    const idle24h = ev.idle_ttl_24h || 0;
+    const idleLifetime = ev.idle_ttl_lifetime_sum || 0;
+    const reportingPeers = ev.reporting_peers || 0;
+    const budget24h = ev.budget_24h || 0;
+    const cost24h = ev.cost_24h || 0;
+    const resident24h = ev.resident_overhead_24h || 0;
+    const covHours = Number(ev.coverage_hours);
+    const windowLabel = (reportingPeers > 0 && Number.isFinite(covHours) && covHours >= 0 && covHours < 24)
+        ? (covHours === 0 ? 'last <0.1h' : `last ${covHours}h`)
+        : 'last 24h';
+
+    const tracked = dur.tracked_contracts || 0;
+    const missingNow = dur.missing_now || 0;
+    const missing24hIdle = dur.missing_after_24h_idle || 0;
+    const windowDays = NUM.format(Number(dur.window_days) || 14);
+
+    el.innerHTML = `
+        <div class="get-health-main">
+            <div class="get-health-label">Idle-TTL evictions<span class="get-health-window">${windowLabel}</span></div>
+            <div class="get-health-rate">${NUM.format(idle24h)}</div>
+            <div class="get-health-sub">${NUM.format(idleLifetime)} lifetime across ${NUM.format(reportingPeers)} reporting peers &middot; budget ${NUM.format(budget24h)} &middot; mem ${NUM.format(resident24h)} &middot; cost ${NUM.format(cost24h)}</div>
+        </div>
+        <div class="get-health-aside">
+            <div class="get-health-aside-head">Previously-found now missing (${windowDays}d)</div>
+            <div class="get-health-aside-row${missingNow > 0 ? ' warnrow' : ''}">
+                <span class="label">Missing after prior OK <em>of ${NUM.format(tracked)} tracked</em></span>
+                <span class="val">${NUM.format(missingNow)}</span>
+            </div>
+            <div class="get-health-aside-row">
+                <span class="label">After &ge;24h idle gap <em>subset</em></span>
+                <span class="val">${NUM.format(missing24hIdle)}</span>
+            </div>
+        </div>`;
+    return el;
+}
+
 function getHealthFootnote() {
     const el = document.createElement('div');
     el.className = 'get-health-note';
@@ -187,6 +229,7 @@ export function initMetricsChart(container) {
     }
 
     container.appendChild(renderGetSummary(data.series));
+    container.appendChild(renderDurabilitySummary(data.hosting_evictions, data.contract_durability));
 
     const canvasWrap = document.createElement('div');
     canvasWrap.className = 'metrics-canvas-wrap';
@@ -474,8 +517,15 @@ export function updateMetricsChart() {
     // The summary above the chart is a 24h aggregate, so it has to be rebuilt
     // on refresh too — a stale headline is the failure mode this panel is
     // supposed to have stopped having.
-    const summary = document.querySelector('.get-health');
+    const scope = chartCanvas?.closest('.metrics-chart-container') || document;
+    const summary = scope.querySelector('.get-health:not(.durability-health)');
     if (summary) summary.replaceWith(renderGetSummary(series));
+    const durability = scope.querySelector('.durability-health');
+    if (durability) {
+        durability.replaceWith(
+            renderDurabilitySummary(data.hosting_evictions, data.contract_durability)
+        );
+    }
 
     chart.data.labels = labels;
     // Match datasets by label rather than position: this list has been indexed

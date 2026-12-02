@@ -156,6 +156,24 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT
 );
 
+CREATE TABLE IF NOT EXISTS contract_reachability (
+    contract_key TEXT PRIMARY KEY,
+    first_ok_ns INTEGER NOT NULL,
+    last_ok_ns INTEGER NOT NULL,
+    ok_count INTEGER NOT NULL DEFAULT 1,
+    first_nf_after_ok_ns INTEGER,
+    last_nf_after_ok_ns INTEGER,
+    nf_after_ok_count INTEGER NOT NULL DEFAULT 0
+);
+-- Brand-new small table (at most MAX_CONTRACT_REACHABILITY_ROWS entries);
+-- creating its two indexes synchronously avoids full-table scans on first
+-- deploy without touching the multi-GB events/flows tables.
+CREATE INDEX IF NOT EXISTS idx_contract_reachability_last_ok
+    ON contract_reachability(last_ok_ns);
+CREATE INDEX IF NOT EXISTS idx_contract_reachability_last_nf
+    ON contract_reachability(last_nf_after_ok_ns)
+    WHERE last_nf_after_ok_ns IS NOT NULL;
+
 -- Synthetic network checks (freenet-core #4665). Separate tables because the
 -- value here is the multi-week trend: the 48h prune that the telemetry
 -- firehose needs would delete a 7-day retention series before it could be
@@ -232,7 +250,17 @@ SCHEMA_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_check_ops_scenario_ts ON check_ops(scenario, timestamp_ns)",
     "CREATE INDEX IF NOT EXISTS idx_check_ops_run ON check_ops(scenario, run_id)",
     "CREATE INDEX IF NOT EXISTS idx_check_ops_contract ON check_ops(contract_key) WHERE contract_key IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_contract_reachability_last_ok ON contract_reachability(last_ok_ns)",
+    "CREATE INDEX IF NOT EXISTS idx_contract_reachability_last_nf ON contract_reachability(last_nf_after_ok_ns) WHERE last_nf_after_ok_ns IS NOT NULL",
 ]
+
+CONTRACT_REACHABILITY_RETENTION_NS = 30 * 24 * 60 * 60 * 1_000_000_000  # 30 days
+CONTRACT_REACHABILITY_MAX_FUTURE_SKEW_NS = 60 * 60 * 1_000_000_000  # 1 hour
+MAX_CONTRACT_REACHABILITY_ROWS = 200_000
+MAX_CONTRACT_KEY_LEN = 128
+MAX_UNMATCHED_NF_ENTRIES = 4096
+UNMATCHED_NF_TTL_NS = 10 * 60 * 1_000_000_000  # 10 minutes
+_MAX_SQLITE_INT64 = (1 << 63) - 1
 
 
 class TelemetryDB:
@@ -244,6 +272,11 @@ class TelemetryDB:
         self._txe_buf = []  # (tx_id, timestamp_ns, event_type, peer_id)
         self._flow_buf = []
         self._getterm_buf = []  # client-facing GET outcomes
+        self._reach_ok_buf = []  # (contract_key, timestamp_ns) for routed direct GET successes
+        self._reach_nf_buf = []  # (contract_key, timestamp_ns) for routed direct GET not_found
+        # Short-lived bounded cache of routed not_found events that arrived before
+        # a delayed older success across a flush boundary: ck -> [min_ts, max_ts, seen_at_ns].
+        self._recent_unmatched_nf = {}
         self._FLUSH_SIZE = 200
         self._enabled = True  # set to False on persistent errors to degrade gracefully
 
@@ -372,10 +405,42 @@ class TelemetryDB:
         """Buffer a client-facing GET outcome for the get_terminals table."""
         if not self._enabled:
             return
+        if (isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int)
+                or timestamp_ns < 0 or timestamp_ns > _MAX_SQLITE_INT64):
+            return
+        safe_attempts = (
+            attempts
+            if (isinstance(attempts, int) and not isinstance(attempts, bool)
+                and 0 <= attempts <= _MAX_SQLITE_INT64)
+            else None
+        )
+        safe_hop_count = (
+            hop_count
+            if (isinstance(hop_count, int) and not isinstance(hop_count, bool)
+                and 0 <= hop_count <= _MAX_SQLITE_INT64)
+            else None
+        )
+        safe_ck = (
+            contract_key
+            if (isinstance(contract_key, str) and 0 < len(contract_key) <= MAX_CONTRACT_KEY_LEN)
+            else None
+        )
         self._getterm_buf.append((
-            timestamp_ns, tx_id, peer_id, contract_key, outcome,
-            1 if is_sub_op else 0, attempts, hop_count, elapsed_ms,
+            timestamp_ns, tx_id, peer_id, safe_ck, outcome,
+            1 if is_sub_op else 0, safe_attempts, safe_hop_count, elapsed_ms,
         ))
+        # Track multi-week durability only for direct, network-routed client GETs
+        # with valid bounded timestamps (local hits cannot fail; sub-ops are
+        # internal repair/renewal traffic; future-skewed timestamps would poison
+        # recovery and pruning).
+        now_ns = int(time.time() * 1_000_000_000)
+        if (not is_sub_op and safe_ck is not None
+                and safe_attempts is not None and safe_attempts >= 1
+                and 0 < timestamp_ns <= now_ns + CONTRACT_REACHABILITY_MAX_FUTURE_SKEW_NS):
+            if outcome == "success":
+                self._reach_ok_buf.append((safe_ck, timestamp_ns))
+            elif outcome == "not_found":
+                self._reach_nf_buf.append((safe_ck, timestamp_ns, 1))
         if len(self._getterm_buf) >= self._FLUSH_SIZE:
             self._try_flush()
 
@@ -437,11 +502,15 @@ class TelemetryDB:
             self._txe_buf.clear()
             self._flow_buf.clear()
             self._getterm_buf.clear()
+            self._reach_ok_buf.clear()
+            self._reach_nf_buf.clear()
+            self._recent_unmatched_nf.clear()
 
     def flush(self):
         """Flush all buffered writes to DB in a single transaction."""
         if (not self._event_buf and not self._tx_buf and not self._txe_buf
-                and not self._flow_buf and not self._getterm_buf):
+                and not self._flow_buf and not self._getterm_buf
+                and not self._reach_ok_buf and not self._reach_nf_buf):
             return
 
         self.conn.execute("BEGIN")
@@ -452,7 +521,6 @@ class TelemetryDB:
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     self._event_buf,
                 )
-                self._event_buf.clear()
 
             if self._tx_buf:
                 self.conn.executemany(
@@ -462,7 +530,6 @@ class TelemetryDB:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     list(self._tx_buf.values()),
                 )
-                self._tx_buf.clear()
 
             if self._getterm_buf:
                 self.conn.executemany(
@@ -471,7 +538,95 @@ class TelemetryDB:
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     self._getterm_buf,
                 )
-                self._getterm_buf.clear()
+
+            if self._reach_ok_buf:
+                self.conn.executemany(
+                    "INSERT INTO contract_reachability "
+                    "(contract_key, first_ok_ns, last_ok_ns, ok_count) "
+                    "VALUES (?, ?, ?, 1) "
+                    "ON CONFLICT(contract_key) DO UPDATE SET "
+                    "first_ok_ns = MIN(first_ok_ns, excluded.first_ok_ns), "
+                    "first_nf_after_ok_ns = CASE "
+                    "  WHEN excluded.last_ok_ns >= COALESCE(last_nf_after_ok_ns, 0) THEN NULL "
+                    "  WHEN first_nf_after_ok_ns IS NOT NULL "
+                    "       AND excluded.last_ok_ns >= first_nf_after_ok_ns THEN NULL "
+                    "  ELSE first_nf_after_ok_ns "
+                    "END, "
+                    "last_nf_after_ok_ns = CASE "
+                    "  WHEN excluded.last_ok_ns >= COALESCE(last_nf_after_ok_ns, 0) THEN NULL "
+                    "  ELSE last_nf_after_ok_ns "
+                    "END, "
+                    "nf_after_ok_count = CASE "
+                    "  WHEN excluded.last_ok_ns >= COALESCE(last_nf_after_ok_ns, 0) THEN 0 "
+                    "  ELSE nf_after_ok_count "
+                    "END, "
+                    "last_ok_ns = MAX(last_ok_ns, excluded.last_ok_ns), "
+                    "ok_count = ok_count + 1",
+                    [(ck, ts, ts) for ck, ts in self._reach_ok_buf],
+                )
+
+            # Classify any cached unmatched NFs against the FINAL post-batch
+            # last_ok_ns in SQLite so multiple delayed OKs in one batch can
+            # never misclassify a compressed [min, max] range.
+            replayed_nf_items = []
+            replayed_unmatched_keys = []
+            if self._reach_ok_buf and self._recent_unmatched_nf:
+                now_ns_flush = int(time.time() * 1_000_000_000)
+                seen_ok_keys = set()
+                for ck, _ in self._reach_ok_buf:
+                    if ck in seen_ok_keys:
+                        continue
+                    seen_ok_keys.add(ck)
+                    pending = self._recent_unmatched_nf.get(ck)
+                    if pending is None:
+                        continue
+                    replayed_unmatched_keys.append(ck)
+                    min_nf_ts, max_nf_ts, seen_at, nf_cnt = pending
+                    if now_ns_flush - seen_at > UNMATCHED_NF_TTL_NS:
+                        continue
+                    ok_row = self.conn.execute(
+                        "SELECT last_ok_ns FROM contract_reachability WHERE contract_key = ?",
+                        (ck,),
+                    ).fetchone()
+                    if ok_row is None:
+                        continue
+                    final_ok_ns = ok_row[0]
+                    if max_nf_ts <= final_ok_ns:
+                        continue
+                    if min_nf_ts > final_ok_ns:
+                        replayed_nf_items.append((ck, min_nf_ts, 1))
+                        if max_nf_ts != min_nf_ts:
+                            replayed_nf_items.append((ck, max_nf_ts, 1))
+                    elif nf_cnt <= 2:
+                        # No intermediate timestamps were compressed between min and max.
+                        replayed_nf_items.append((ck, max_nf_ts, 1))
+                    else:
+                        # Straddling range with compressed intermediates: preserve
+                        # missing_now via max_nf_ts, leave first_nf unknown (NULL).
+                        replayed_nf_items.append((ck, max_nf_ts, 0))
+
+            unmatched_in_batch = []
+            all_nf_items = (
+                list(self._reach_nf_buf) + replayed_nf_items
+                if replayed_nf_items else self._reach_nf_buf
+            )
+            if all_nf_items:
+                for ck, ts, known_first in all_nf_items:
+                    cur = self.conn.execute(
+                        "UPDATE contract_reachability SET "
+                        "first_nf_after_ok_ns = CASE "
+                        "  WHEN ? = 0 THEN NULL "
+                        "  WHEN last_nf_after_ok_ns IS NULL THEN ? "
+                        "  WHEN first_nf_after_ok_ns IS NULL THEN NULL "
+                        "  ELSE MIN(first_nf_after_ok_ns, ?) "
+                        "END, "
+                        "last_nf_after_ok_ns = MAX(COALESCE(last_nf_after_ok_ns, 0), ?), "
+                        "nf_after_ok_count = nf_after_ok_count + 1 "
+                        "WHERE contract_key = ? AND ? > last_ok_ns",
+                        (known_first, ts, ts, ts, ck, ts),
+                    )
+                    if cur.rowcount == 0:
+                        unmatched_in_batch.append((ck, ts))
 
             if self._txe_buf:
                 self.conn.executemany(
@@ -479,7 +634,6 @@ class TelemetryDB:
                     "VALUES (?, ?, ?, ?)",
                     self._txe_buf,
                 )
-                self._txe_buf.clear()
 
             if self._flow_buf:
                 self.conn.executemany(
@@ -487,11 +641,39 @@ class TelemetryDB:
                     "VALUES (?, ?, ?, ?, ?)",
                     self._flow_buf,
                 )
-                self._flow_buf.clear()
 
             self.conn.execute("COMMIT")
+            # Pop replayed unmatched keys and record newly unmatched NFs ONLY
+            # after COMMIT succeeds so rollbacks never lose cached state.
+            for ck in replayed_unmatched_keys:
+                self._recent_unmatched_nf.pop(ck, None)
+            if unmatched_in_batch:
+                now_ns = int(time.time() * 1_000_000_000)
+                for ck, ts in unmatched_in_batch:
+                    entry = self._recent_unmatched_nf.pop(ck, None)
+                    if entry is not None and now_ns - entry[2] <= UNMATCHED_NF_TTL_NS:
+                        self._recent_unmatched_nf[ck] = [
+                            min(entry[0], ts), max(entry[1], ts), now_ns, entry[3] + 1,
+                        ]
+                    else:
+                        if len(self._recent_unmatched_nf) >= MAX_UNMATCHED_NF_ENTRIES:
+                            self._recent_unmatched_nf.pop(
+                                next(iter(self._recent_unmatched_nf))
+                            )
+                        self._recent_unmatched_nf[ck] = [ts, ts, now_ns, 1]
+            # Clear buffers only after COMMIT succeeds so a rolled-back batch is not lost.
+            self._event_buf.clear()
+            self._tx_buf.clear()
+            self._getterm_buf.clear()
+            self._reach_ok_buf.clear()
+            self._reach_nf_buf.clear()
+            self._txe_buf.clear()
+            self._flow_buf.clear()
         except Exception:
-            self.conn.execute("ROLLBACK")
+            try:
+                self.conn.execute("ROLLBACK")
+            except Exception:
+                pass
             raise
 
     # ---- Read path ----
@@ -1264,6 +1446,77 @@ class TelemetryDB:
             print(f"[db] get_check_state error: {e}")
             return {"runs": [], "ops": [], "scenarios": []}
 
+    def get_contract_durability_summary(self, now_ns=None, window_days=14,
+                                        raise_on_error=False):
+        """Summarize previously-found contracts that later returned not_found.
+
+        Only counts contracts that had at least one direct, network-routed GET
+        success within ``window_days``. A contract counts as ``missing_now``
+        when its latest routed not_found is strictly newer than its latest
+        routed success; ``missing_after_24h_idle`` is the subset where the
+        first post-success not_found occurred at least 24 hours after the last
+        recorded success.
+        """
+        empty = {
+            "window_days": window_days,
+            "tracked_contracts": 0,
+            "missing_now": 0,
+            "missing_after_24h_idle": 0,
+            "recent_disappearances": [],
+        }
+        if not self._enabled or self.conn is None:
+            return empty
+        if now_ns is None:
+            now_ns = int(time.time() * 1_000_000_000)
+        since_ns = now_ns - int(window_days) * 24 * 60 * 60 * 1_000_000_000
+        idle_24h_ns = 24 * 60 * 60 * 1_000_000_000
+        try:
+            row = self.conn.execute(
+                "SELECT "
+                "  COUNT(*), "
+                "  SUM(CASE WHEN last_nf_after_ok_ns IS NOT NULL "
+                "            AND last_nf_after_ok_ns > last_ok_ns THEN 1 ELSE 0 END), "
+                "  SUM(CASE WHEN last_nf_after_ok_ns IS NOT NULL "
+                "            AND last_nf_after_ok_ns > last_ok_ns "
+                "            AND first_nf_after_ok_ns IS NOT NULL "
+                "            AND (first_nf_after_ok_ns - last_ok_ns) >= ? THEN 1 ELSE 0 END) "
+                "FROM contract_reachability "
+                "WHERE last_ok_ns >= ?",
+                (idle_24h_ns, since_ns),
+            ).fetchone()
+            recent_rows = self.conn.execute(
+                "SELECT contract_key, last_ok_ns, first_nf_after_ok_ns, "
+                "       last_nf_after_ok_ns, nf_after_ok_count "
+                "FROM contract_reachability "
+                "WHERE last_ok_ns >= ? "
+                "  AND last_nf_after_ok_ns IS NOT NULL "
+                "  AND last_nf_after_ok_ns > last_ok_ns "
+                "ORDER BY last_nf_after_ok_ns DESC LIMIT 5",
+                (since_ns,),
+            ).fetchall()
+            recent = [
+                {
+                    "contract_short": (ck[:12] + "...") if len(ck) > 12 else ck,
+                    "last_ok_ns": last_ok,
+                    "first_nf_ns": first_nf,
+                    "last_nf_ns": last_nf,
+                    "nf_count": nf_cnt,
+                }
+                for ck, last_ok, first_nf, last_nf, nf_cnt in recent_rows
+            ]
+            return {
+                "window_days": window_days,
+                "tracked_contracts": int(row[0] or 0) if row else 0,
+                "missing_now": int(row[1] or 0) if row else 0,
+                "missing_after_24h_idle": int(row[2] or 0) if row else 0,
+                "recent_disappearances": recent,
+            }
+        except Exception as e:
+            print(f"[db] get_contract_durability_summary error: {e}")
+            if raise_on_error:
+                raise
+            return empty
+
     # ---- Maintenance ----
 
     def prune(self, retention_ns=DEFAULT_RETENTION_NS,
@@ -1339,6 +1592,50 @@ class TelemetryDB:
                 total += deleted
                 if deleted == 0:
                     break  # nothing older than the cutoff remains
+            # Prune multi-week contract_reachability rows outside the 24h events
+            # loop, respecting the same time_budget_s ceiling so prune() never
+            # stalls the event loop when a backlog exists.
+            reach_cutoff = (
+                int(time.time() * 1_000_000_000)
+                - CONTRACT_REACHABILITY_RETENTION_NS
+            )
+            while not hit_budget:
+                if time.monotonic() >= deadline:
+                    hit_budget = True
+                    break
+                reach_deleted = 0
+                self.conn.execute("BEGIN")
+                try:
+                    cur = self.conn.execute(
+                        "DELETE FROM contract_reachability WHERE contract_key IN ("
+                        "SELECT contract_key FROM contract_reachability "
+                        "WHERE last_ok_ns < ? AND COALESCE(last_nf_after_ok_ns, 0) < ? "
+                        "LIMIT ?)",
+                        (reach_cutoff, reach_cutoff, PRUNE_ROW_BATCH),
+                    )
+                    reach_deleted += cur.rowcount
+                    row_count = self.conn.execute(
+                        "SELECT COUNT(*) FROM contract_reachability"
+                    ).fetchone()[0]
+                    if row_count > MAX_CONTRACT_REACHABILITY_ROWS:
+                        excess = min(row_count - MAX_CONTRACT_REACHABILITY_ROWS, PRUNE_ROW_BATCH)
+                        cur = self.conn.execute(
+                            "DELETE FROM contract_reachability WHERE contract_key IN ("
+                            "SELECT contract_key FROM contract_reachability "
+                            "ORDER BY last_ok_ns ASC LIMIT ?)",
+                            (excess,),
+                        )
+                        reach_deleted += cur.rowcount
+                    self.conn.execute("COMMIT")
+                except Exception:
+                    try:
+                        self.conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+                total += reach_deleted
+                if reach_deleted == 0:
+                    break
             # Checkpoint and truncate the WAL so the pages freed by the DELETEs
             # above are reclaimed and the WAL file cannot grow without bound.
             self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")

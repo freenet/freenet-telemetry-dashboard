@@ -135,6 +135,56 @@ class TestAdditiveOnlyMigration:
             tables = {r[0] for r in db.conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             assert "get_terminals" in tables
+            assert "contract_reachability" in tables
+            assert {
+                "contract_key", "first_ok_ns", "last_ok_ns", "ok_count",
+                "first_nf_after_ok_ns", "last_nf_after_ok_ns", "nf_after_ok_count",
+            } <= columns(db.conn, "contract_reachability")
+            indexes = {r[0] for r in db.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'")}
+            assert {
+                "idx_contract_reachability_last_ok",
+                "idx_contract_reachability_last_nf",
+            } <= indexes
+        finally:
+            db.close()
+
+    def test_legacy_database_upgrades_with_contract_reachability_and_indexes(self, tmp_path):
+        from telemetry_db import SCHEMA_INDEXES
+        p = str(tmp_path / "legacy_reach.db")
+        self.make_legacy_db(p)
+        db = TelemetryDB(p)
+        db.open()
+        try:
+            # Verify table and both indexes exist immediately after open()
+            # (before create_indexes.py / SCHEMA_INDEXES runs).
+            tables = {r[0] for r in db.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            assert "contract_reachability" in tables
+            indexes_after_open = {r[0] for r in db.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'")}
+            assert {
+                "idx_contract_reachability_last_ok",
+                "idx_contract_reachability_last_nf",
+            } <= indexes_after_open
+
+            for stmt in SCHEMA_INDEXES:
+                db.conn.execute(stmt)
+
+            # Non-vacuous check: insert one current row and one >30d expired row.
+            now = time.time_ns()
+            day = 24 * 3600 * 1_000_000_000
+            db.insert_get_terminal(now - day, "cur-ok", "p", "LiveKey", "success", False, 1, 1, 5.0)
+            db.insert_get_terminal(now - 35 * day, "old-ok", "p", "OldKey", "success", False, 1, 1, 5.0)
+            db.flush()
+            summary = db.get_contract_durability_summary(now_ns=now)
+            assert summary["tracked_contracts"] == 1
+            assert summary["missing_now"] == 0
+            deleted = db.prune()
+            assert deleted >= 1
+            remaining = {r[0] for r in db.conn.execute(
+                "SELECT contract_key FROM contract_reachability")}
+            assert remaining == {"LiveKey"}
         finally:
             db.close()
 

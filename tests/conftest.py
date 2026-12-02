@@ -28,6 +28,12 @@ def srv(tmp_path):
     ws_server._lifecycle_confirmed_ns.clear()
     ws_server._lifecycle_awaiting_return.clear()
     ws_server.attrs_peer_id_to_ip.clear()
+    ws_server.peer_id_to_ip.clear()
+    ws_server.peer_hosting_evictions.clear()
+    ws_server.hosting_eviction_buckets.clear()
+    ws_server._future_skew_drops = 0
+    ws_server._hosting_evictions_since_ns = None
+    ws_server._durability_cache.update(ts=0.0, db=None, value=None)
 
     ws_server.op_stats["put"].update(requests=0, successes=0, latencies=[])
     ws_server.op_stats["get"].update(
