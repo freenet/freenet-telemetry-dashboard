@@ -1,19 +1,22 @@
-        /* Events CSS - Events panel removed; filter link styles kept for contracts panel */
+/* Events CSS - Events panel removed; filter link styles kept for contracts panel */
 
-        .event-filter-link {
-            font-family: var(--font-mono);
-            font-size: 0.8em;
-            color: var(--text-secondary);
-            cursor: pointer;
-            padding: 2px 6px;
-            border-radius: 4px;
-            transition: all 0.15s;
-        }
-        .event-filter-link:hover {
-            background: rgba(58, 123, 203, 0.2);
-            color: var(--accent-primary);
-        }
-        .event-filter-link.active {
-            background: var(--accent-primary);
-            color: white;
-        }
+.event-filter-link {
+    font-family: var(--fn-font-mono);
+    font-size: 0.8em;
+    color: var(--fn-muted);
+    cursor: pointer;
+    padding: 2px 6px;
+    border-radius: var(--fn-radius-sm);
+    transition: background-color var(--fn-duration-fast) var(--fn-ease),
+                color var(--fn-duration-fast) var(--fn-ease);
+}
+
+.event-filter-link:hover {
+    background: var(--fn-selected);
+    color: var(--fn-accent);
+}
+
+.event-filter-link.active {
+    background: var(--fn-accent);
+    color: var(--fn-on-accent);
+}

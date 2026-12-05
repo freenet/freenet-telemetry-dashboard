@@ -1,315 +1,365 @@
-        /* Ring Visualization */
-        .ring-container {
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            min-height: 480px;
-            position: relative;
-            aspect-ratio: 1;
-            max-height: 600px;
-            /* aspect-ratio + max-height clamps width to 600 even when the panel is
-               wider, so center the resulting square within the panel. */
-            margin-left: auto;
-            margin-right: auto;
-        }
+/* Ring Visualization */
+.ring-container {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 480px;
+    position: relative;
+    aspect-ratio: 1;
+    max-height: 600px;
+    /* aspect-ratio + max-height clamps width to 600 even when the panel is
+       wider, so center the resulting square within the panel. */
+    margin-left: auto;
+    margin-right: auto;
+}
 
-        /* Legend */
-        .topology-legend-inline {
-            display: flex;
-            gap: 12px;
-            font-family: var(--font-mono);
-            font-size: 0.6em;
-            color: var(--text-muted);
-            margin-bottom: 18px; /* clear vertical room above the 0.00 ring tick */
-            flex-wrap: wrap;
-        }
+/* Ring SVG structural elements (theme-aware via --fn-* tokens; matches mood-board & routing-ring.svg) */
+.ring-circle {
+    fill: none;
+    stroke: var(--fn-border);
+    stroke-width: 1.1;
+}
 
-        .legend-item {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            color: var(--text-secondary);
-        }
+.ring-outer-circle {
+    fill: none;
+    stroke: var(--fn-control-border);
+    stroke-width: 0.7;
+    stroke-dasharray: 1.5 6;
+    opacity: 0.45;
+}
 
-        /* Message type legend/toggles in panel header */
-        .msg-type-legend {
-            display: flex;
-            gap: 6px;
-            margin-left: auto;
-            margin-right: 8px;
-        }
-        .msg-type-chip {
-            display: flex;
-            align-items: center;
-            gap: 3px;
-            font-family: var(--font-mono);
-            font-size: 0.6em;
-            color: var(--text-muted);
-            cursor: pointer;
-            user-select: none;
-            transition: opacity 0.15s;
-        }
-        .msg-type-chip:not(.active) {
-            opacity: 0.25;
-        }
-        .msg-type-chip.active:hover {
-            opacity: 0.7;
-        }
-        .msg-type-dot {
-            width: 6px;
-            height: 6px;
-            border-radius: 50%;
-        }
+.ring-ref-circle {
+    fill: none;
+    stroke: var(--fn-border);
+    stroke-width: 0.85;
+    stroke-dasharray: 2 6;
+    opacity: 0.5;
+}
 
-        .legend-marker {
-            width: 12px;
-            height: 12px;
-            border-radius: 50%;
-        }
+.ring-tick-label {
+    fill: var(--fn-muted);
+    font-family: var(--fn-font-mono);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+}
 
-        .legend-marker.gateway {
-            background: #f59e0b;
-            box-shadow: 0 0 8px rgba(245, 158, 11, 0.5);
-        }
+/* Legend */
+.topology-legend-inline {
+    display: flex;
+    gap: 12px;
+    font-family: var(--fn-font-sans);
+    font-size: 0.72rem;
+    color: var(--fn-muted);
+    margin-bottom: 16px; /* clear vertical room above the 0.00 ring tick */
+    flex-wrap: wrap;
+}
 
-        .legend-marker.you {
-            background: #2aa198;
-            box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
-        }
+.legend-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--fn-muted);
+}
 
-        .legend-marker.peer {
-            background: var(--accent-primary);
-        }
+.legend-contract-marker {
+    color: var(--fn-route);
+    font-size: 12px;
+    line-height: 1;
+}
 
-        .legend-marker.selected {
-            background: var(--accent-light);
-            box-shadow: 0 0 8px rgba(133, 200, 230, 0.5);
-        }
+/* Message type legend/toggles in panel header */
+.msg-type-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-left: auto;
+    margin-right: 8px;
+}
 
-        .legend-marker.subscriber {
-            background: #d33682;
-            box-shadow: 0 0 8px rgba(211, 54, 130, 0.5);
-        }
+.msg-type-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-family: var(--fn-font-mono);
+    font-size: 0.7rem;
+    color: var(--fn-muted);
+    background: none;
+    border: none;
+    padding: 2px 3px;
+    border-radius: 3px;
+    cursor: pointer;
+    user-select: none;
+    transition: color var(--fn-duration-fast) var(--fn-ease);
+}
 
-        .legend-marker.state-indicator {
-            background: #d33682;
-            position: relative;
-        }
-        .legend-marker.state-indicator::after {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            width: 6px;
-            height: 6px;
-            border-radius: 1px;
-            background: linear-gradient(135deg, hsl(120, 70%, 50%), hsl(240, 70%, 50%));
-            border: 1px solid white;
-        }
+.msg-type-chip:not(.active) {
+    text-decoration: line-through;
+    color: var(--fn-muted);
+}
 
-        .legend-line {
-            width: 20px;
-            height: 3px;
-            border-radius: 1px;
-        }
+.msg-type-chip:not(.active) .msg-type-dot {
+    opacity: 0.35;
+}
 
-        .legend-line.connection {
-            background: repeating-linear-gradient(
-                90deg,
-                var(--color-connect) 0px,
-                var(--color-connect) 4px,
-                transparent 4px,
-                transparent 8px
-            );
-        }
+.msg-type-chip:hover {
+    color: var(--fn-text);
+}
 
-        .legend-line.message {
-            background: linear-gradient(90deg, var(--color-get), var(--color-put), var(--color-update));
-            position: relative;
-        }
-        .legend-line.message::after {
-            content: '▸';
-            position: absolute;
-            right: -6px;
-            top: -6px;
-            font-size: 10px;
-            color: var(--color-put);
-        }
+.msg-type-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+}
 
-        /* Contract selector */
-        .contract-selector {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            margin-bottom: 12px;
-        }
+.legend-marker {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
 
-        .contract-selector label {
-            font-family: var(--font-mono);
-            font-size: 0.75em;
-            color: var(--text-secondary);
-            letter-spacing: 0.05em;
-        }
+.legend-marker.gateway {
+    background: var(--color-gateway);
+}
 
-        .contract-select {
-            font-family: var(--font-mono);
-            font-size: 0.8em;
-            padding: 6px 12px;
-            background: var(--bg-tertiary);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            color: var(--text-primary);
-            cursor: pointer;
-            min-width: 180px;
-        }
+.legend-marker.you {
+    background: var(--color-you);
+}
 
-        .contract-select:focus {
-            outline: none;
-            border-color: var(--color-subscribe);
-        }
+.legend-marker.peer {
+    background: var(--fn-node);
+}
 
-        .contract-select option {
-            background: var(--bg-secondary);
-        }
+.legend-marker.selected {
+    background: var(--fn-accent);
+    outline: 1.5px solid var(--fn-focus);
+    outline-offset: 1px;
+}
 
-        /* Subscription tree info */
-        .subscription-info {
-            font-family: var(--font-mono);
-            font-size: 0.7em;
-            color: var(--color-subscribe);
-            margin-left: auto;
-        }
+.legend-marker.subscriber {
+    background: var(--color-subscribe);
+}
 
-        /* Subscription link styles (bidirectional, no arrows) */
-        .subscription-link {
-            stroke: #d33682;
-            stroke-width: 2.5;
-            fill: none;
-            opacity: 0.9;
-        }
+.legend-marker.state-indicator {
+    background: var(--color-subscribe);
+    position: relative;
+}
 
-        /* Proximity link styles (dashed cyan for connected peers sharing contract) */
-        .proximity-link {
-            stroke: #22d3ee;
-            stroke-width: 2;
-            fill: none;
-            opacity: 0.7;
-            stroke-dasharray: 4 3;
-        }
+.legend-marker.state-indicator::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 5px;
+    height: 5px;
+    border-radius: 1px;
+    background: var(--fn-route);
+    border: 1px solid var(--fn-surface);
+}
 
-        /* Legacy subscription arrow (for backwards compat, no arrowhead) */
-        .subscription-arrow {
-            stroke: var(--color-subscribe);
-            stroke-width: 2;
-            fill: none;
-            opacity: 0.7;
-        }
+.legend-line {
+    width: 18px;
+    height: 2px;
+    border-radius: 1px;
+}
 
-        /* Message flow arrow styles */
-        .message-flow-arrow {
-            stroke-width: 3;
-            fill: none;
-            opacity: 0.9;
-            stroke-linecap: round;
-        }
+.legend-line.connection {
+    background: repeating-linear-gradient(
+        90deg,
+        var(--fn-route) 0px,
+        var(--fn-route) 4px,
+        transparent 4px,
+        transparent 8px
+    );
+}
 
-        .message-flow-arrow.connect { stroke: var(--color-connect); marker-end: url(#arrow-connect); }
-        .message-flow-arrow.put { stroke: var(--color-put); marker-end: url(#arrow-put); }
-        .message-flow-arrow.get { stroke: var(--color-get); marker-end: url(#arrow-get); }
-        .message-flow-arrow.update { stroke: var(--color-update); marker-end: url(#arrow-update); }
-        .message-flow-arrow.subscribe { stroke: var(--color-subscribe); marker-end: url(#arrow-subscribe); }
-        .message-flow-arrow.other { stroke: var(--text-muted); marker-end: url(#arrow-other); }
+.legend-line.message {
+    background: linear-gradient(90deg, var(--color-get), var(--color-put), var(--color-update));
+    position: relative;
+}
 
-        .message-flow-arrow.animated {
-            stroke-dasharray: 12 6;
-            animation: flowMessage 0.8s linear infinite;
-        }
+.legend-line.message::after {
+    content: '\25B8';
+    position: absolute;
+    right: -6px;
+    top: -6px;
+    font-size: 10px;
+    color: var(--color-put);
+}
 
-        @keyframes flowMessage {
-            from { stroke-dashoffset: 18; }
-            to { stroke-dashoffset: 0; }
-        }
+/* Contract selector */
+.contract-selector {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+}
 
-        .ring-container svg {
-            max-width: 100%;
-            height: auto;
-            filter: drop-shadow(0 0 40px rgba(58, 123, 203, 0.15));
-        }
+.contract-selector label {
+    font-family: var(--fn-font-sans);
+    font-size: 0.78rem;
+    color: var(--fn-muted);
+}
 
-        .peer-node {
-            transition: all 0.3s ease;
-        }
+.contract-select {
+    font-family: var(--fn-font-mono);
+    font-size: 0.8rem;
+    padding: 6px 12px;
+    background: var(--fn-surface);
+    border: 1px solid var(--fn-control-border);
+    border-radius: var(--fn-radius-sm);
+    color: var(--fn-text);
+    cursor: pointer;
+    min-width: 180px;
+}
 
-        .peer-node:hover {
-            filter: brightness(1.3);
-        }
+.contract-select:focus {
+    border-color: var(--fn-focus);
+}
 
-        .peer-node.highlighted {
-            fill: #b58900 !important;
-            filter: drop-shadow(0 0 8px rgba(181, 137, 0, 0.8));
-        }
+.contract-select option {
+    background: var(--fn-surface);
+    color: var(--fn-text);
+}
 
-        .peer-node.selected {
-            fill: #dc322f !important;
-            filter: drop-shadow(0 0 12px rgba(220, 50, 47, 0.9));
-        }
+/* Subscription tree info */
+.subscription-info {
+    font-family: var(--fn-font-mono);
+    font-size: 0.72rem;
+    color: var(--color-subscribe);
+    margin-left: auto;
+}
 
-        .connection-line {
-            stroke: var(--accent-primary);
-            stroke-width: 1.5;
-            opacity: 0.3;
-            stroke-linecap: round;
-        }
+/* Subscription link styles (bidirectional, no arrows) */
+.subscription-link {
+    stroke: var(--color-subscribe);
+    stroke-width: 2;
+    fill: none;
+    opacity: 0.85;
+}
 
-        .connection-line.animated {
-            stroke-dasharray: 8 4;
-            animation: flow 1.5s linear infinite;
-        }
+/* Proximity link styles (dashed route teal for connected peers sharing contract) */
+.proximity-link {
+    stroke: var(--fn-route);
+    stroke-width: 1.75;
+    fill: none;
+    opacity: 0.75;
+    stroke-dasharray: 4 3;
+}
 
-        @keyframes flow {
-            from { stroke-dashoffset: 24; }
-            to { stroke-dashoffset: 0; }
-        }
+/* Legacy subscription arrow (for backwards compat, no arrowhead) */
+.subscription-arrow {
+    stroke: var(--color-subscribe);
+    stroke-width: 1.75;
+    fill: none;
+    opacity: 0.7;
+}
 
+/* Message flow arrow styles */
+.message-flow-arrow {
+    stroke-width: 2.5;
+    fill: none;
+    opacity: 0.9;
+    stroke-linecap: round;
+}
 
-        .find-my-peer a {
-            color: #2aa198;
-            text-decoration: none;
-            font-weight: 500;
-            cursor: pointer;
-        }
-        .find-my-peer a:hover {
-            text-decoration: underline;
-        }
+.message-flow-arrow.connect { stroke: var(--color-connect); marker-end: url(#arrow-connect); }
+.message-flow-arrow.put { stroke: var(--color-put); marker-end: url(#arrow-put); }
+.message-flow-arrow.get { stroke: var(--color-get); marker-end: url(#arrow-get); }
+.message-flow-arrow.update { stroke: var(--color-update); marker-end: url(#arrow-update); }
+.message-flow-arrow.subscribe { stroke: var(--color-subscribe); marker-end: url(#arrow-subscribe); }
+.message-flow-arrow.other { stroke: var(--fn-muted); marker-end: url(#arrow-other); }
 
-        /* Contract Tree Visualization */
-        .tree-container {
-            display: block;
-            min-height: 480px;
-            max-height: 600px;
-            max-width: 100%;
-            overflow: auto;
-            position: relative;
-        }
+.message-flow-arrow.animated {
+    stroke-dasharray: 12 6;
+    animation: flowMessage 0.8s linear infinite;
+}
 
-        .legend-marker.tree-root {
-            background: #d33682;
-            position: relative;
-        }
-        .legend-marker.tree-root::after {
-            content: '\2605';
-            position: absolute;
-            top: -5px;
-            left: 50%;
-            transform: translateX(-50%);
-            font-size: 7px;
-            color: #b58900;
-        }
+@keyframes flowMessage {
+    from { stroke-dashoffset: 18; }
+    to { stroke-dashoffset: 0; }
+}
 
-        .legend-line.tree-disconnected {
-            width: 20px;
-            height: 3px;
-            border: 1px dashed rgba(220, 50, 47, 0.6);
-            background: none;
-        }
+.ring-container svg {
+    max-width: 100%;
+    height: auto;
+    overflow: visible;
+}
+
+.peer-node {
+    transition: opacity var(--fn-duration-fast) var(--fn-ease);
+}
+
+.peer-node.highlighted {
+    fill: var(--fn-warning) !important;
+    stroke: var(--fn-text);
+    stroke-width: 1.5;
+}
+
+.peer-node.selected {
+    fill: var(--fn-danger) !important;
+    stroke: var(--fn-text);
+    stroke-width: 2;
+}
+
+.connection-line {
+    stroke: var(--fn-route);
+    stroke-width: 1.25;
+    opacity: 0.35;
+    stroke-linecap: round;
+}
+
+.connection-line.animated {
+    stroke-dasharray: 8 4;
+    animation: flow 1.5s linear infinite;
+}
+
+@keyframes flow {
+    from { stroke-dashoffset: 24; }
+    to { stroke-dashoffset: 0; }
+}
+
+.find-my-peer a {
+    color: var(--fn-accent);
+    text-decoration: none;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.find-my-peer a:hover {
+    color: var(--fn-accent-hover);
+    text-decoration: underline;
+}
+
+/* Contract Tree Visualization */
+.tree-container {
+    display: block;
+    min-height: 480px;
+    max-height: 600px;
+    max-width: 100%;
+    overflow: auto;
+    position: relative;
+}
+
+.legend-marker.tree-root {
+    background: var(--color-subscribe);
+    position: relative;
+}
+
+.legend-marker.tree-root::after {
+    content: '\2605';
+    position: absolute;
+    top: -5px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 7px;
+    color: var(--fn-warning);
+}
+
+.legend-line.tree-disconnected {
+    width: 18px;
+    height: 2px;
+    border-top: 1.5px dashed var(--fn-danger);
+    background: none;
+}

@@ -5,8 +5,8 @@
 
 // Import modules
 import { state, SVG_SIZE, SVG_WIDTH, CENTER, RADIUS } from './state.js';
-import { getEventClass, getEventLabel, formatTime } from './utils.js';
-import { updateRingSVG, startReplay, stopReplay, isReplaying, adjustReplaySpeed, setReplaySpeed, getReplaySpeed, getRealtimeSpeed, toggleReplayPause } from './topology.js';
+import { getEventClass, getEventLabel, formatTime, prefersReducedMotion } from './utils.js';
+import { updateRingSVG, startReplay, stopReplay, isReplaying, isReplayPaused, adjustReplaySpeed, setReplaySpeed, getReplaySpeed, getRealtimeSpeed, toggleReplayPause } from './topology.js';
 import {
     renderTimeline, renderRuler,
     updatePlayhead, setupTimeline,
@@ -27,7 +27,7 @@ import {
 import {
     connect, showPeerNamingPrompt, closePeerNamingPrompt, queryFlows
 } from './websocket.js';
-import { initTransferChart, addTransferEvents, addTransferEvent, renderTransferChart } from './transfers.js';
+import { initTransferChart, addTransferEvents, addTransferEvent, renderTransferChart, renderTransferChartIfNeeded } from './transfers.js';
 import { updateContractTree, getTreeStats, resetContractTree, triggerTreeMessageAnim, buildTree } from './contract-tree.js';
 import { initMetricsChart, updateMetricsChart, destroyMetricsChart } from './metrics.js';
 import { initVersionsChart, updateVersionsChart, destroyVersionsChart } from './versions.js';
@@ -126,6 +126,7 @@ function _updateViewImpl() {
     } else {
         if (topoPanelTitle) topoPanelTitle.textContent = 'Network Topology';
         overlayIds.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = ''; });
+        renderTransferChartIfNeeded();
         if (ringLegend) ringLegend.style.display = 'flex';
         resetContractTree();
     }
@@ -214,17 +215,60 @@ function handleEventHover(event) {
     updateView();
 }
 
+let replayDesired = false;
+let initialReplayHandled = false;
+let customReplayRange = false;
+
+function hasCustomReplayScope() {
+    return Boolean(state.selectedContract || state.selectedPeerId || customReplayRange);
+}
+
+function syncReplayButtonUI() {
+    const btn = document.getElementById('replay-pause-btn');
+    if (!btn) return;
+    const playing = isReplaying() && !isReplayPaused();
+    const lbl = btn.querySelector('.replay-pause-label');
+    if (lbl) lbl.textContent = playing ? 'pause' : 'play';
+    btn.classList.toggle('active', !playing);
+    btn.setAttribute('aria-pressed', String(!playing));
+}
+
+function handleToggleReplay() {
+    if (!isReplaying()) {
+        if (state.timeRange.start === 0) return;
+        replayDesired = true;
+        state.replayPaused = false;
+        if (!state.replayRange || !hasCustomReplayScope()) {
+            startFullReplay();
+        } else {
+            refreshReplay();
+        }
+        syncReplayButtonUI();
+        renderExponentialTimeline();
+        return;
+    }
+    const paused = toggleReplayPause();
+    state.replayPaused = paused;
+    syncReplayButtonUI();
+    renderExponentialTimeline();
+}
+
 /**
  * Start replay for the full timeline range.
  */
 function startFullReplay() {
     if (state.timeRange.start === 0) return;
+    replayDesired = true;
+    state.replayPaused = false;
+    customReplayRange = false;
     const range = { startNs: state.timeRange.start, endNs: state.timeRange.end };
     state.replayRange = range;
 
-    // Use pre-computed server flows if available (instant, no round-trip)
-    if (state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
+    // Use pre-computed server flows if available (instant, no round-trip) when unfiltered
+    if (!state.selectedContract && !state.selectedPeerId
+        && state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
         startReplay(state.serverFlows, _cachedPeers);
+        syncReplayButtonUI();
         return;
     }
     refreshReplay();
@@ -239,6 +283,11 @@ function refreshReplay() {
     // Immediately clear old particles so stale animation doesn't linger
     // while waiting for the server to respond with new filtered flows.
     stopReplay();
+    if (!replayDesired || state.replayPaused) {
+        syncReplayButtonUI();
+        return;
+    }
+    syncReplayButtonUI();
     queryFlows(
         state.replayRange.startNs,
         state.replayRange.endNs,
@@ -252,11 +301,15 @@ function refreshReplay() {
  * null = reset to full range (not stop).
  */
 function handleReplayRange(range) {
+    replayDesired = true;
+    state.replayPaused = false;
     if (!range) {
+        customReplayRange = false;
         startFullReplay();
         return;
     }
     if (_cachedPeers.size === 0) return;
+    customReplayRange = true;
     state.replayRange = range;
     refreshReplay();
 }
@@ -304,6 +357,18 @@ function switchRightTab(tab) {
     if (tabOs) tabOs.classList.remove('active');
     tabResources.classList.remove('active');
     if (tabChecks) tabChecks.classList.remove('active');
+    tabContracts.setAttribute('aria-selected', 'false');
+    tabPerformance.setAttribute('aria-selected', 'false');
+    tabVersions.setAttribute('aria-selected', 'false');
+    if (tabOs) tabOs.setAttribute('aria-selected', 'false');
+    tabResources.setAttribute('aria-selected', 'false');
+    if (tabChecks) tabChecks.setAttribute('aria-selected', 'false');
+    tabContracts.setAttribute('tabindex', '-1');
+    tabPerformance.setAttribute('tabindex', '-1');
+    tabVersions.setAttribute('tabindex', '-1');
+    if (tabOs) tabOs.setAttribute('tabindex', '-1');
+    tabResources.setAttribute('tabindex', '-1');
+    if (tabChecks) tabChecks.setAttribute('tabindex', '-1');
     destroyMetricsChart();
     destroyVersionsChart();
     destroyOsPanel();
@@ -313,29 +378,41 @@ function switchRightTab(tab) {
     if (tab === 'performance') {
         performanceContent.style.display = 'flex';
         tabPerformance.classList.add('active');
+        tabPerformance.setAttribute('aria-selected', 'true');
+        tabPerformance.setAttribute('tabindex', '0');
         const container = document.getElementById('metrics-chart-container');
         initMetricsChart(container);
     } else if (tab === 'versions') {
         versionsContent.style.display = 'flex';
         tabVersions.classList.add('active');
+        tabVersions.setAttribute('aria-selected', 'true');
+        tabVersions.setAttribute('tabindex', '0');
         const container = document.getElementById('versions-chart-container');
         initVersionsChart(container);
     } else if (tab === 'os') {
         osContent.style.display = 'flex';
         tabOs.classList.add('active');
+        tabOs.setAttribute('aria-selected', 'true');
+        tabOs.setAttribute('tabindex', '0');
         initOsPanel(document.getElementById('os-container'));
     } else if (tab === 'resources') {
         resourcesContent.style.display = 'flex';
         tabResources.classList.add('active');
+        tabResources.setAttribute('aria-selected', 'true');
+        tabResources.setAttribute('tabindex', '0');
         const container = document.getElementById('resources-container');
         initResourcesPanel(container);
-    } else if (tab === 'checks') {
+    } else if (tab === 'checks' && checksContent && tabChecks) {
         checksContent.style.display = 'flex';
         tabChecks.classList.add('active');
+        tabChecks.setAttribute('aria-selected', 'true');
+        tabChecks.setAttribute('tabindex', '0');
         initChecksPanel(document.getElementById('checks-container'));
     } else {
         contractsContent.style.display = '';
         tabContracts.classList.add('active');
+        tabContracts.setAttribute('aria-selected', 'true');
+        tabContracts.setAttribute('tabindex', '0');
     }
     updateURL();
 }
@@ -377,16 +454,14 @@ setupTimeline({
     selectEvent: handleEventClick,
     onEventHover: handleEventHover,
     onReplayRange: handleReplayRange,
-    onStopReplay: () => { stopReplay(); state.replayPaused = false; },
-    onTogglePause: () => {
-        const paused = toggleReplayPause();
-        state.replayPaused = paused;
-        const btn = document.getElementById('replay-pause-btn');
-        if (btn) {
-            btn.querySelector('.replay-pause-label').textContent = paused ? 'play' : 'pause';
-            btn.classList.toggle('active', paused);
-        }
+    onStopReplay: () => {
+        replayDesired = false;
+        customReplayRange = false;
+        stopReplay();
+        state.replayPaused = false;
+        syncReplayButtonUI();
     },
+    onTogglePause: handleToggleReplay,
     onSpeedChange: (factor) => {
         adjustReplaySpeed(factor);
         updateSpeedUI();
@@ -408,8 +483,21 @@ connect({
         }
         // Show the Find My Peer button if user is a peer
         showFindMyPeerButton();
-        // Auto-start full-range replay once data is loaded
-        startFullReplay();
+        // Auto-start full-range replay once on initial load unless user prefers reduced motion
+        if (!initialReplayHandled) {
+            initialReplayHandled = true;
+            if (prefersReducedMotion()) {
+                replayDesired = false;
+                customReplayRange = false;
+                if (state.timeRange.start > 0 && !state.replayRange) {
+                    state.replayRange = { startNs: state.timeRange.start, endNs: state.timeRange.end };
+                }
+                state.replayPaused = true;
+                syncReplayButtonUI();
+            } else {
+                startFullReplay();
+            }
+        }
     },
     onMetricsData: () => {
         if (state.rightPanelTab === 'performance') {
@@ -425,10 +513,15 @@ connect({
         }
     },
     onFlowsResult: (data) => {
+        if (!replayDesired || state.replayPaused) {
+            syncReplayButtonUI();
+            return;
+        }
         // Server-side pre-computed flows — replace client-side flows if we have peers
         if (data.flows && data.flows.length > 0 && _cachedPeers.size > 0) {
             startReplay(data.flows, _cachedPeers);
         }
+        syncReplayButtonUI();
     }
 });
 
@@ -461,13 +554,9 @@ function updateSpeedUI() {
 
 const pauseBtn = document.getElementById('replay-pause-btn');
 if (pauseBtn) {
-    pauseBtn.addEventListener('click', () => {
-        const paused = toggleReplayPause();
-        state.replayPaused = paused;
-        pauseBtn.querySelector('.replay-pause-label').textContent = paused ? 'play' : 'pause';
-        pauseBtn.classList.toggle('active', paused);
-    });
+    pauseBtn.addEventListener('click', handleToggleReplay);
 }
+syncReplayButtonUI();
 
 const slowerBtn = document.getElementById('replay-slower-btn');
 if (slowerBtn) {
@@ -498,8 +587,25 @@ if (realtimeBtn) {
 // ============================================================================
 
 function reapplyMessageFilter() {
+    if (!replayDesired) return;
+    const wasPaused = state.replayPaused;
+    if (hasCustomReplayScope()) {
+        if (wasPaused) {
+            stopReplay();
+            state.replayPaused = true;
+            syncReplayButtonUI();
+        } else {
+            refreshReplay();
+        }
+        return;
+    }
     if (state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
         startReplay(state.serverFlows, _cachedPeers);
+        if (wasPaused && isReplaying()) {
+            toggleReplayPause();
+        }
+        state.replayPaused = wasPaused;
+        syncReplayButtonUI();
     }
 }
 
@@ -507,9 +613,47 @@ document.querySelectorAll('.msg-type-chip').forEach(chip => {
     chip.addEventListener('click', () => {
         const type = chip.dataset.type;
         const isActive = chip.classList.toggle('active');
+        chip.setAttribute('aria-pressed', String(isActive));
         state.messageTypeSampleRate[type] = isActive ? 1.0 : 0;
         reapplyMessageFilter();
     });
 });
+
+// WAI-ARIA keyboard navigation for right-panel tablist (ArrowLeft / ArrowRight / Home / End)
+const tabList = document.querySelector('.panel-tabs[role="tablist"]');
+if (tabList) {
+    const tabMap = {
+        'tab-contracts': 'contracts',
+        'tab-performance': 'performance',
+        'tab-versions': 'versions',
+        'tab-os': 'os',
+        'tab-resources': 'resources',
+        'tab-checks': 'checks',
+    };
+    tabList.addEventListener('keydown', (e) => {
+        const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx !== -1) {
+            e.preventDefault();
+            const nextTab = tabs[nextIdx];
+            nextTab.focus();
+            const name = tabMap[nextTab.id];
+            if (name) switchRightTab(name);
+        }
+    });
+}
+
+// Re-render ring and tree views when theme changes
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        updateView();
+    });
+}
 
 console.log('Freenet Dashboard initialized (modular)');

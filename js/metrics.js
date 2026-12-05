@@ -4,30 +4,27 @@
  */
 
 import { state } from './state.js';
+import { getThemePalette, withAlpha, emptyStateIcon } from './utils.js';
 
 let chart = null;
 let chartCanvas = null;
 
-function isLightMode() {
-    return document.documentElement.getAttribute('data-theme') === 'light';
-}
-
 function getColors() {
-    const light = isLightMode();
+    const pal = getThemePalette();
     return {
-        put: '#b58900',
-        get: '#859900',
-        update: '#6c71c4',
-        peers: '#85c8e6',
-        grid: light ? 'rgba(148, 163, 184, 0.25)' : 'rgba(48, 54, 61, 0.3)',
-        text: light ? '#475569' : '#8b949e',
-        textMuted: light ? '#94a3b8' : '#484f58',
-        versionLine: 'rgba(211, 54, 130, 0.25)',
-        versionText: '#d33682',
-        tooltipBg: light ? 'rgba(255, 255, 255, 0.95)' : 'rgba(13, 17, 23, 0.95)',
-        tooltipBorder: light ? 'rgba(0, 0, 0, 0.12)' : 'rgba(48, 54, 61, 0.6)',
-        tooltipTitle: light ? '#0f172a' : '#e6edf3',
-        tooltipBody: light ? '#475569' : '#8b949e',
+        put: pal.put,
+        get: pal.get,
+        update: pal.update,
+        peers: pal.route,
+        grid: withAlpha(pal.border, 0.55),
+        text: pal.text,
+        textMuted: pal.muted,
+        versionLine: withAlpha(pal.subscribe, 0.28),
+        versionText: pal.subscribe,
+        tooltipBg: withAlpha(pal.raised, 0.96),
+        tooltipBorder: pal.controlBorder,
+        tooltipTitle: pal.text,
+        tooltipBody: pal.muted,
     };
 }
 
@@ -224,7 +221,7 @@ export function initMetricsChart(container) {
 
     const data = state.metricsTimeseries;
     if (!data || !data.series || data.series.length === 0) {
-        container.innerHTML = '<div class="empty-state"><div class="empty-state-icon">&#128200;</div><div>Collecting performance data...</div><div style="color:var(--text-muted);font-size:0.85em;margin-top:4px">Metrics appear after a few minutes of activity</div></div>';
+        container.innerHTML = `<div class="empty-state">${emptyStateIcon('<path d="M3 19h18"/><path d="M5 15l4-5 4 3 6-7"/>')}<div>Collecting performance data...</div><div style="color:var(--fn-muted);font-size:0.85em;margin-top:4px">Metrics appear after a few minutes of activity</div></div>`;
         return;
     }
 
@@ -284,7 +281,7 @@ export function initMetricsChart(container) {
                     label: 'GET (routed)',
                     data: smoothGet,
                     borderColor: C.get,
-                    backgroundColor: C.get + '18',
+                    backgroundColor: withAlpha(C.get, 0.1),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -319,7 +316,7 @@ export function initMetricsChart(container) {
                     label: 'PUT hops',
                     data: smoothPut,
                     borderColor: C.put,
-                    backgroundColor: C.put + '12',
+                    backgroundColor: withAlpha(C.put, 0.08),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -334,7 +331,7 @@ export function initMetricsChart(container) {
                     label: 'UPDATE hops',
                     data: smoothUpd,
                     borderColor: C.update,
-                    backgroundColor: C.update + '12',
+                    backgroundColor: withAlpha(C.update, 0.08),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -558,18 +555,36 @@ export function destroyMetricsChart() {
 }
 
 // Re-render with updated theme colors on theme change
-window.addEventListener('themechange', () => {
-    if (!chart) return;
-    const C = getColors();
-    chart.options.plugins.legend.labels.color = C.text;
-    chart.options.plugins.tooltip.backgroundColor = C.tooltipBg;
-    chart.options.plugins.tooltip.borderColor = C.tooltipBorder;
-    chart.options.plugins.tooltip.titleColor = C.tooltipTitle;
-    chart.options.plugins.tooltip.bodyColor = C.tooltipBody;
-    chart.options.scales.x.grid.color = C.grid;
-    chart.options.scales.x.ticks.color = C.textMuted;
-    chart.options.scales.y.grid.color = C.grid;
-    chart.options.scales.y.ticks.color = C.textMuted;
-    chart.options.scales.y.title.color = C.textMuted;
-    chart.update('none');
-});
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        if (!chart) return;
+        const C = getColors();
+        const datasetColors = {
+            'GET (routed)': { border: C.get, bg: withAlpha(C.get, 0.1) },
+            'GET (sub-op)': { border: C.get },
+            'PUT hops': { border: C.put, bg: withAlpha(C.put, 0.08) },
+            'UPDATE hops': { border: C.update, bg: withAlpha(C.update, 0.08) },
+        };
+        for (const ds of chart.data.datasets) {
+            const dc = datasetColors[ds.label];
+            if (!dc) continue;
+            ds.borderColor = dc.border;
+            if (dc.bg) ds.backgroundColor = dc.bg;
+        }
+        chart.options.plugins.legend.labels.color = C.text;
+        chart.options.plugins.tooltip.backgroundColor = C.tooltipBg;
+        chart.options.plugins.tooltip.borderColor = C.tooltipBorder;
+        chart.options.plugins.tooltip.titleColor = C.tooltipTitle;
+        chart.options.plugins.tooltip.bodyColor = C.tooltipBody;
+        chart.options.scales.x.grid.color = C.grid;
+        chart.options.scales.x.ticks.color = C.textMuted;
+        chart.options.scales.y.grid.color = C.grid;
+        chart.options.scales.y.ticks.color = C.textMuted;
+        chart.options.scales.y.title.color = C.textMuted;
+        if (chart.options.scales.yVol) {
+            chart.options.scales.yVol.ticks.color = C.textMuted;
+            chart.options.scales.yVol.title.color = C.textMuted;
+        }
+        chart.update('none');
+    });
+}

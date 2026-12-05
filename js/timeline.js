@@ -4,7 +4,7 @@
  */
 
 import { state } from './state.js';
-import { formatTime, formatDate, getEventClass, getEventLabel } from './utils.js';
+import { formatTime, formatDate, getEventClass, getEventLabel, getThemePalette, withAlpha } from './utils.js';
 
 // Time window constants (kept for compatibility with other modules)
 export const MIN_TIME_WINDOW_NS = 1 * 60 * 1_000_000_000;
@@ -18,18 +18,27 @@ const LANE_ROWS = { connect: 0, get: 1, put: 2, subscribe: 3, update: 4 };
 const NUM_LANES = 5;
 const LANE_GAP = 2;
 
-// Lane colors resolved from CSS variables (cached)
+// Lane colors and theme palette resolved from CSS variables (cached; refreshed on themechange)
 let laneColors = null;
+let cachedPalette = null;
 
 function resolveLaneColors() {
-    const style = getComputedStyle(document.documentElement);
+    cachedPalette = getThemePalette();
     laneColors = {
-        put:       style.getPropertyValue('--color-put').trim(),
-        get:       style.getPropertyValue('--color-get').trim(),
-        update:    style.getPropertyValue('--color-update').trim(),
-        subscribe: style.getPropertyValue('--color-subscribe').trim(),
-        connect:   style.getPropertyValue('--color-connect').trim(),
+        put:       cachedPalette.put,
+        get:       cachedPalette.get,
+        update:    cachedPalette.update,
+        subscribe: cachedPalette.subscribe,
+        connect:   cachedPalette.connect,
     };
+}
+
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        resolveLaneColors();
+        lastCanvasKey = null;
+        renderExponentialTimeline();
+    });
 }
 
 /**
@@ -136,10 +145,10 @@ export function renderExponentialTimeline() {
     const laneHeight = (height - (NUM_LANES - 1) * LANE_GAP) / NUM_LANES;
 
     // Draw lane backgrounds (theme-aware)
-    const isLightMode = document.documentElement.getAttribute('data-theme') === 'light';
+    const pal = cachedPalette || getThemePalette();
     for (let i = 0; i < NUM_LANES; i++) {
         const y = i * (laneHeight + LANE_GAP);
-        ctx.fillStyle = isLightMode ? 'rgba(0, 0, 0, 0.02)' : 'rgba(255, 255, 255, 0.02)';
+        ctx.fillStyle = withAlpha(pal.subtle, 0.7);
         ctx.fillRect(0, y, width, laneHeight);
     }
 
@@ -340,8 +349,6 @@ let suppressNextClick = false; // eat the click event that follows a successful 
  */
 let _playheadCtx = null;
 function drawPlayheadOverlay(tNow, totalDurationNs, width, height) {
-    if (state.replayPlayheadMs <= 0) return;
-
     const overlay = document.getElementById('timeline-playhead-canvas');
     if (!overlay) return;
 
@@ -359,15 +366,17 @@ function drawPlayheadOverlay(tNow, totalDurationNs, width, height) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
+    if (state.replayPlayheadMs <= 0) return;
+
     const playheadNs = state.replayPlayheadMs * 1_000_000;
     const px = timeToX(playheadNs, tNow, totalDurationNs, width);
     if (px < 0 || px > width) return;
 
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    if (!cachedPalette) resolveLaneColors();
     ctx.beginPath();
     ctx.moveTo(px, 0);
     ctx.lineTo(px, height);
-    ctx.strokeStyle = isLight ? 'rgba(0, 0, 0, 0.8)' : 'rgba(255, 255, 255, 0.95)';
+    ctx.strokeStyle = cachedPalette.text;
     ctx.lineWidth = 2;
     ctx.stroke();
 }
@@ -378,15 +387,15 @@ function drawPlayheadOverlay(tNow, totalDurationNs, width, height) {
  */
 function drawReplayHighlight(ctx, width, height, tNow, totalDurationNs) {
     const range = state.replayRange;
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const pal = cachedPalette || getThemePalette();
 
     // Active drag in progress (not yet committed)
     if (isDragging && dragStartX !== null && dragCurrentX !== null) {
         const x1 = Math.min(dragStartX, dragCurrentX);
         const x2 = Math.max(dragStartX, dragCurrentX);
-        ctx.fillStyle = isLight ? 'rgba(58, 123, 203, 0.15)' : 'rgba(0, 180, 255, 0.12)';
+        ctx.fillStyle = withAlpha(pal.accent, 0.14);
         ctx.fillRect(x1, 0, x2 - x1, height);
-        ctx.strokeStyle = isLight ? 'rgba(58, 123, 203, 0.5)' : 'rgba(0, 180, 255, 0.4)';
+        ctx.strokeStyle = withAlpha(pal.accent, 0.6);
         ctx.lineWidth = 1;
         ctx.strokeRect(x1, 0, x2 - x1, height);
         return;
@@ -400,12 +409,12 @@ function drawReplayHighlight(ctx, width, height, tNow, totalDurationNs) {
     const right = Math.max(x1, x2);
 
     // Dim everything outside the range
-    ctx.fillStyle = isLight ? 'rgba(0, 0, 0, 0.08)' : 'rgba(0, 0, 0, 0.3)';
+    ctx.fillStyle = withAlpha(pal.canvas, 0.45);
     ctx.fillRect(0, 0, left, height);
     ctx.fillRect(right, 0, width - right, height);
 
     // Highlight border
-    ctx.strokeStyle = isLight ? 'rgba(58, 123, 203, 0.6)' : 'rgba(0, 180, 255, 0.5)';
+    ctx.strokeStyle = withAlpha(pal.accent, 0.7);
     ctx.lineWidth = 1.5;
     ctx.strokeRect(left, 0, right - left, height);
 
@@ -414,10 +423,10 @@ function drawReplayHighlight(ctx, width, height, tNow, totalDurationNs) {
     // PAUSED label in the selection region
     if (state.replayPaused) {
         const centerX = (left + right) / 2;
-        ctx.font = 'bold 11px "IBM Plex Mono", monospace';
+        ctx.font = '600 11px "IBM Plex Mono", monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
-        ctx.fillStyle = isLight ? 'rgba(58, 123, 203, 0.8)' : 'rgba(0, 180, 255, 0.8)';
+        ctx.fillStyle = pal.accent;
         ctx.fillText('PAUSED', centerX, 2);
     }
 }
@@ -564,6 +573,7 @@ export function setupTimeline(callbacks) {
         canvas.style.cursor = 'crosshair';
 
         if (Math.abs(t1 - t2) < 1_000_000_000) {
+            suppressNextClick = true;
             state.replayRange = null;
             if (callbacks.onReplayRange) callbacks.onReplayRange(null);
             lastCanvasKey = null;
@@ -573,9 +583,9 @@ export function setupTimeline(callbacks) {
 
         state.replayRange = { startNs, endNs };
         suppressNextClick = true;
+        if (callbacks.onReplayRange) callbacks.onReplayRange({ startNs, endNs });
         lastCanvasKey = null;
         renderExponentialTimeline();
-        if (callbacks.onReplayRange) callbacks.onReplayRange({ startNs, endNs });
     });
 
     // --- Canvas click: select event, or reset replay to full range ---
@@ -614,15 +624,26 @@ export function setupTimeline(callbacks) {
         renderExponentialTimeline();
     });
 
-    // Escape stops replay, Space pauses/resumes
+    // Escape stops replay (except in editable fields); Space pauses/resumes (ignoring fields and buttons/links)
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && state.replayRange) {
+        const target = e.target;
+        const isEditableTarget = target && (
+            target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable
+        );
+        const isButtonOrLink = target && (
+            target.tagName === 'BUTTON' ||
+            target.tagName === 'A'
+        );
+        if (e.key === 'Escape' && state.replayRange && !isEditableTarget) {
             state.replayRange = null;
             if (callbacks.onStopReplay) callbacks.onStopReplay();
             lastCanvasKey = null;
             renderExponentialTimeline();
         }
-        if (e.key === ' ' && state.replayRange) {
+        if (e.key === ' ' && !isEditableTarget && !isButtonOrLink && (state.replayRange || state.timeRange.start > 0)) {
             e.preventDefault(); // don't scroll the page
             if (callbacks.onTogglePause) callbacks.onTogglePause();
             lastCanvasKey = null;
