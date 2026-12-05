@@ -12,17 +12,17 @@
 .panel {
     background: var(--fn-surface);
     border: 1px solid var(--fn-border);
-    border-radius: var(--fn-radius-md);
+    border-radius: var(--fn-radius-lg);
     padding: 20px;
     position: relative;
     min-width: 0; /* prevent grid child from overflowing */
-    box-shadow: var(--fn-shadow);
 }
 
 .panel-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     margin-bottom: 16px;
     padding-bottom: 12px;
     border-bottom: 1px solid var(--fn-border);
@@ -96,7 +96,7 @@
     padding: 8px 2px 8px 0;
     max-height: 400px;
     scrollbar-width: thin;
-    scrollbar-color: var(--fn-border) transparent;
+    scrollbar-color: var(--fn-control-border) transparent;
 }
 
 .contracts-list::-webkit-scrollbar {
@@ -108,7 +108,7 @@
 }
 
 .contracts-list::-webkit-scrollbar-thumb {
-    background: var(--fn-border);
+    background: var(--fn-control-border);
     border-radius: 3px;
 }
 
@@ -356,17 +356,17 @@
 
 .filter-chip.contract {
     border-color: var(--color-subscribe);
-    color: var(--color-subscribe);
+    color: var(--fn-text);
 }
 
 .filter-chip.peer {
     border-color: var(--fn-success);
-    color: var(--fn-success);
+    color: var(--fn-text);
 }
 
 .filter-chip.tx {
     border-color: var(--fn-warning);
-    color: var(--fn-warning);
+    color: var(--fn-text);
 }
 
 .filter-chip-close {
@@ -695,7 +695,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    background: rgba(16, 30, 39, 0.55);
+    background: var(--fn-scrim);
     z-index: 999;
 }
 

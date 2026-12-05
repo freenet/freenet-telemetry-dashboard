@@ -281,7 +281,7 @@ export function initMetricsChart(container) {
                     label: 'GET (routed)',
                     data: smoothGet,
                     borderColor: C.get,
-                    backgroundColor: C.get + '18',
+                    backgroundColor: withAlpha(C.get, 0.1),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -316,7 +316,7 @@ export function initMetricsChart(container) {
                     label: 'PUT hops',
                     data: smoothPut,
                     borderColor: C.put,
-                    backgroundColor: C.put + '12',
+                    backgroundColor: withAlpha(C.put, 0.08),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -331,7 +331,7 @@ export function initMetricsChart(container) {
                     label: 'UPDATE hops',
                     data: smoothUpd,
                     borderColor: C.update,
-                    backgroundColor: C.update + '12',
+                    backgroundColor: withAlpha(C.update, 0.08),
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHoverRadius: 4,
@@ -555,34 +555,36 @@ export function destroyMetricsChart() {
 }
 
 // Re-render with updated theme colors on theme change
-window.addEventListener('themechange', () => {
-    if (!chart) return;
-    const C = getColors();
-    const datasetColors = {
-        'GET (routed)': { border: C.get, bg: withAlpha(C.get, 0.1) },
-        'GET (sub-op)': { border: C.get },
-        'PUT hops': { border: C.put, bg: withAlpha(C.put, 0.08) },
-        'UPDATE hops': { border: C.update, bg: withAlpha(C.update, 0.08) },
-    };
-    for (const ds of chart.data.datasets) {
-        const dc = datasetColors[ds.label];
-        if (!dc) continue;
-        ds.borderColor = dc.border;
-        if (dc.bg) ds.backgroundColor = dc.bg;
-    }
-    chart.options.plugins.legend.labels.color = C.text;
-    chart.options.plugins.tooltip.backgroundColor = C.tooltipBg;
-    chart.options.plugins.tooltip.borderColor = C.tooltipBorder;
-    chart.options.plugins.tooltip.titleColor = C.tooltipTitle;
-    chart.options.plugins.tooltip.bodyColor = C.tooltipBody;
-    chart.options.scales.x.grid.color = C.grid;
-    chart.options.scales.x.ticks.color = C.textMuted;
-    chart.options.scales.y.grid.color = C.grid;
-    chart.options.scales.y.ticks.color = C.textMuted;
-    chart.options.scales.y.title.color = C.textMuted;
-    if (chart.options.scales.yVol) {
-        chart.options.scales.yVol.ticks.color = C.textMuted;
-        chart.options.scales.yVol.title.color = C.textMuted;
-    }
-    chart.update('none');
-});
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        if (!chart) return;
+        const C = getColors();
+        const datasetColors = {
+            'GET (routed)': { border: C.get, bg: withAlpha(C.get, 0.1) },
+            'GET (sub-op)': { border: C.get },
+            'PUT hops': { border: C.put, bg: withAlpha(C.put, 0.08) },
+            'UPDATE hops': { border: C.update, bg: withAlpha(C.update, 0.08) },
+        };
+        for (const ds of chart.data.datasets) {
+            const dc = datasetColors[ds.label];
+            if (!dc) continue;
+            ds.borderColor = dc.border;
+            if (dc.bg) ds.backgroundColor = dc.bg;
+        }
+        chart.options.plugins.legend.labels.color = C.text;
+        chart.options.plugins.tooltip.backgroundColor = C.tooltipBg;
+        chart.options.plugins.tooltip.borderColor = C.tooltipBorder;
+        chart.options.plugins.tooltip.titleColor = C.tooltipTitle;
+        chart.options.plugins.tooltip.bodyColor = C.tooltipBody;
+        chart.options.scales.x.grid.color = C.grid;
+        chart.options.scales.x.ticks.color = C.textMuted;
+        chart.options.scales.y.grid.color = C.grid;
+        chart.options.scales.y.ticks.color = C.textMuted;
+        chart.options.scales.y.title.color = C.textMuted;
+        if (chart.options.scales.yVol) {
+            chart.options.scales.yVol.ticks.color = C.textMuted;
+            chart.options.scales.yVol.title.color = C.textMuted;
+        }
+        chart.update('none');
+    });
+}

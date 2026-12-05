@@ -223,4 +223,6 @@ export function updatePeerResource(sample) {
 
 // Nothing theme-specific in the DOM render (uses CSS variables), but re-render
 // on theme change is harmless and keeps parity with the other panels.
-window.addEventListener('themechange', () => updateResourcesPanel());
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => updateResourcesPanel());
+}

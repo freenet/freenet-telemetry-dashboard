@@ -13,19 +13,27 @@
     margin-right: auto;
 }
 
-/* Ring SVG structural elements (theme-aware via --fn-* tokens) */
+/* Ring SVG structural elements (theme-aware via --fn-* tokens; matches mood-board & routing-ring.svg) */
 .ring-circle {
     fill: none;
     stroke: var(--fn-border);
-    stroke-width: 2;
+    stroke-width: 1.1;
+}
+
+.ring-outer-circle {
+    fill: none;
+    stroke: var(--fn-control-border);
+    stroke-width: 0.7;
+    stroke-dasharray: 1.5 6;
+    opacity: 0.45;
 }
 
 .ring-ref-circle {
     fill: none;
     stroke: var(--fn-border);
-    stroke-width: 1;
+    stroke-width: 0.85;
     stroke-dasharray: 2 6;
-    opacity: 0.55;
+    opacity: 0.5;
 }
 
 .ring-tick-label {
@@ -62,29 +70,38 @@
 /* Message type legend/toggles in panel header */
 .msg-type-legend {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     margin-left: auto;
     margin-right: 8px;
 }
 
 .msg-type-chip {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 4px;
     font-family: var(--fn-font-mono);
     font-size: 0.7rem;
     color: var(--fn-muted);
+    background: none;
+    border: none;
+    padding: 2px 3px;
+    border-radius: 3px;
     cursor: pointer;
     user-select: none;
-    transition: opacity var(--fn-duration-fast) var(--fn-ease),
-                color var(--fn-duration-fast) var(--fn-ease);
+    transition: color var(--fn-duration-fast) var(--fn-ease);
 }
 
 .msg-type-chip:not(.active) {
-    opacity: 0.3;
+    text-decoration: line-through;
+    color: var(--fn-muted);
 }
 
-.msg-type-chip.active:hover {
+.msg-type-chip:not(.active) .msg-type-dot {
+    opacity: 0.35;
+}
+
+.msg-type-chip:hover {
     color: var(--fn-text);
 }
 

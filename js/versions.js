@@ -103,7 +103,7 @@ function buildDatasets(series, versions) {
             label: version,
             data: series.map(p => p[version] || 0),
             borderColor: color,
-            backgroundColor: color.replace(')', ', 0.1)').replace('hsl(', 'hsla('),
+            backgroundColor: withAlpha(color, 0.1),
             borderWidth: 2,
             pointRadius: 0,
             pointHoverRadius: 4,
@@ -123,7 +123,7 @@ function buildDatasets(series, versions) {
                 return sum;
             }),
             borderColor: getChartColors().other,
-            backgroundColor: getChartColors().other + '18',
+            backgroundColor: withAlpha(getChartColors().other, 0.1),
             borderWidth: 1.5,
             borderDash: [4, 3],
             pointRadius: 0,
@@ -283,22 +283,32 @@ export function destroyVersionsChart() {
     }
 }
 
-// Re-render with updated theme colors on theme change
-window.addEventListener('themechange', () => {
-    if (!chart) return;
-    const CC = getChartColors();
-    if (state.versionRollout?.series && state.versionRollout?.versions) {
-        chart.data.datasets = buildDatasets(state.versionRollout.series, state.versionRollout.versions);
-    }
-    chart.options.plugins.legend.labels.color = CC.text;
-    chart.options.plugins.tooltip.backgroundColor = CC.tooltipBg;
-    chart.options.plugins.tooltip.borderColor = CC.tooltipBorder;
-    chart.options.plugins.tooltip.titleColor = CC.tooltipTitle;
-    chart.options.plugins.tooltip.bodyColor = CC.tooltipBody;
-    chart.options.scales.x.grid.color = CC.grid;
-    chart.options.scales.x.ticks.color = CC.textMuted;
-    chart.options.scales.y.grid.color = CC.grid;
-    chart.options.scales.y.ticks.color = CC.textMuted;
-    chart.options.scales.y.title.color = CC.textMuted;
-    chart.update('none');
-});
+// Re-render with updated theme colors on theme change (preserve legend visibility toggles)
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        if (!chart) return;
+        const CC = getChartColors();
+        const total = chart.data.datasets.length;
+        chart.data.datasets.forEach((ds, i) => {
+            if (ds.label && ds.label.startsWith('other (')) {
+                ds.borderColor = CC.other;
+                ds.backgroundColor = withAlpha(CC.other, 0.1);
+            } else {
+                const color = versionColor(i, total);
+                ds.borderColor = color;
+                ds.backgroundColor = withAlpha(color, 0.1);
+            }
+        });
+        chart.options.plugins.legend.labels.color = CC.text;
+        chart.options.plugins.tooltip.backgroundColor = CC.tooltipBg;
+        chart.options.plugins.tooltip.borderColor = CC.tooltipBorder;
+        chart.options.plugins.tooltip.titleColor = CC.tooltipTitle;
+        chart.options.plugins.tooltip.bodyColor = CC.tooltipBody;
+        chart.options.scales.x.grid.color = CC.grid;
+        chart.options.scales.x.ticks.color = CC.textMuted;
+        chart.options.scales.y.grid.color = CC.grid;
+        chart.options.scales.y.ticks.color = CC.textMuted;
+        chart.options.scales.y.title.color = CC.textMuted;
+        chart.update('none');
+    });
+}

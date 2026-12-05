@@ -148,7 +148,6 @@
 
 .get-health-aside-row em {
     font-style: normal;
-    opacity: 0.75;
 }
 
 .get-health-aside-row .label { color: var(--fn-muted); }
@@ -281,7 +280,7 @@
     overflow-y: auto;
     padding: 4px 2px 12px 2px;
     scrollbar-width: thin;
-    scrollbar-color: var(--fn-border) transparent;
+    scrollbar-color: var(--fn-control-border) transparent;
 }
 
 .os-summary {
@@ -440,4 +439,21 @@
     font-size: 0.74rem;
     color: var(--fn-text);
     white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+    .res-row {
+        grid-template-columns: 1fr auto;
+        gap: 6px 10px;
+    }
+    .res-mem {
+        grid-column: 1 / -1;
+    }
+    .res-metric {
+        align-items: flex-start;
+        min-width: 0;
+    }
+    .res-metric-val {
+        white-space: normal;
+    }
 }

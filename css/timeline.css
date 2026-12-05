@@ -14,15 +14,16 @@
 .timeline-wrapper {
     max-width: 1400px;
     margin: 0 auto;
-    overflow: hidden;
+    padding: 3px 2px 0;
 }
 
 .timeline-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     margin-bottom: 8px;
-    gap: 12px;
+    gap: 8px 12px;
 }
 
 .replay-time {
@@ -89,9 +90,8 @@
 }
 
 .replay-pause-hint {
-    font-size: 0.55rem;
+    font-size: 0.58rem;
     color: var(--fn-muted);
-    opacity: 0.75;
     line-height: 1;
 }
 

@@ -29,7 +29,14 @@
     cursor: pointer;
     background: var(--fn-subtle);
 }
-.checks-cell.selected { outline: 2px solid var(--fn-focus); outline-offset: 1px; }
+.checks-cell.selected {
+    outline: 2px solid var(--fn-focus);
+    outline-offset: 1px;
+}
+.checks-cell.selected:focus-visible {
+    outline: 2px solid var(--fn-text);
+    outline-offset: 2px;
+}
 .checks-cell.ok { background: var(--fn-success); border-color: var(--fn-success); }
 .checks-cell.warn { background: var(--fn-warning); border-color: var(--fn-warning); }
 .checks-cell.bad { background: var(--fn-danger); border-color: var(--fn-danger); }
@@ -140,3 +147,21 @@
 .checks-tab:hover { border-color: var(--fn-accent); color: var(--fn-text); }
 .checks-tab.active { color: var(--fn-text); border-color: var(--fn-accent); background: var(--fn-selected); }
 .checks-tab .checks-cell { cursor: pointer; }
+
+@media (max-width: 520px) {
+    .checks-container {
+        overflow-x: auto;
+    }
+    .checks-mlabel {
+        width: 120px;
+        gap: 4px;
+        font-size: 10px;
+    }
+    .checks-mrow {
+        gap: 6px;
+    }
+    .checks-table {
+        display: block;
+        overflow-x: auto;
+    }
+}

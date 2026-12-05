@@ -287,7 +287,7 @@ export function renderContractsList() {
             <div class="contract-item ${isSelected ? 'selected' : ''}" onclick="selectContract('${key}')">
                 <div class="contract-item-main">
                     <div class="contract-key">${data.short_key}</div>
-                    <div class="contract-stats">${allStats.join('') || '<span style="color:var(--text-muted)">No activity</span>'}</div>
+                    <div class="contract-stats">${allStats.join('') || '<span style="color:var(--fn-muted)">No activity</span>'}</div>
                 </div>
                 ${sparklineHtml}
             </div>

@@ -6,7 +6,7 @@
 // Import modules
 import { state, SVG_SIZE, SVG_WIDTH, CENTER, RADIUS } from './state.js';
 import { getEventClass, getEventLabel, formatTime, prefersReducedMotion } from './utils.js';
-import { updateRingSVG, startReplay, stopReplay, isReplaying, adjustReplaySpeed, setReplaySpeed, getReplaySpeed, getRealtimeSpeed, toggleReplayPause } from './topology.js';
+import { updateRingSVG, startReplay, stopReplay, isReplaying, isReplayPaused, adjustReplaySpeed, setReplaySpeed, getReplaySpeed, getRealtimeSpeed, toggleReplayPause } from './topology.js';
 import {
     renderTimeline, renderRuler,
     updatePlayhead, setupTimeline,
@@ -214,6 +214,36 @@ function handleEventHover(event) {
     updateView();
 }
 
+function syncReplayButtonUI() {
+    const btn = document.getElementById('replay-pause-btn');
+    if (!btn) return;
+    const playing = isReplaying() && !isReplayPaused();
+    const lbl = btn.querySelector('.replay-pause-label');
+    if (lbl) lbl.textContent = playing ? 'pause' : 'play';
+    btn.classList.toggle('active', !playing);
+    btn.setAttribute('aria-pressed', String(!playing));
+}
+
+function handleToggleReplay() {
+    if (!isReplaying()) {
+        if (state.timeRange.start === 0) return;
+        if (!state.replayRange) {
+            state.replayRange = { startNs: state.timeRange.start, endNs: state.timeRange.end };
+        }
+        state.replayPaused = false;
+        if (state.selectedContract || state.selectedPeerId) {
+            refreshReplay();
+        } else {
+            startFullReplay();
+        }
+        syncReplayButtonUI();
+        return;
+    }
+    const paused = toggleReplayPause();
+    state.replayPaused = paused;
+    syncReplayButtonUI();
+}
+
 /**
  * Start replay for the full timeline range.
  */
@@ -222,9 +252,12 @@ function startFullReplay() {
     const range = { startNs: state.timeRange.start, endNs: state.timeRange.end };
     state.replayRange = range;
 
-    // Use pre-computed server flows if available (instant, no round-trip)
-    if (state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
+    // Use pre-computed server flows if available (instant, no round-trip) when unfiltered
+    if (!state.selectedContract && !state.selectedPeerId
+        && state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
         startReplay(state.serverFlows, _cachedPeers);
+        state.replayPaused = !isReplaying();
+        syncReplayButtonUI();
         return;
     }
     refreshReplay();
@@ -339,7 +372,7 @@ function switchRightTab(tab) {
         tabResources.setAttribute('aria-selected', 'true');
         const container = document.getElementById('resources-container');
         initResourcesPanel(container);
-    } else if (tab === 'checks') {
+    } else if (tab === 'checks' && checksContent && tabChecks) {
         checksContent.style.display = 'flex';
         tabChecks.classList.add('active');
         tabChecks.setAttribute('aria-selected', 'true');
@@ -389,16 +422,12 @@ setupTimeline({
     selectEvent: handleEventClick,
     onEventHover: handleEventHover,
     onReplayRange: handleReplayRange,
-    onStopReplay: () => { stopReplay(); state.replayPaused = false; },
-    onTogglePause: () => {
-        const paused = toggleReplayPause();
-        state.replayPaused = paused;
-        const btn = document.getElementById('replay-pause-btn');
-        if (btn) {
-            btn.querySelector('.replay-pause-label').textContent = paused ? 'play' : 'pause';
-            btn.classList.toggle('active', paused);
-        }
+    onStopReplay: () => {
+        stopReplay();
+        state.replayPaused = false;
+        syncReplayButtonUI();
     },
+    onTogglePause: handleToggleReplay,
     onSpeedChange: (factor) => {
         adjustReplaySpeed(factor);
         updateSpeedUI();
@@ -422,12 +451,12 @@ connect({
         showFindMyPeerButton();
         // Auto-start full-range replay once data is loaded unless user prefers reduced motion
         if (prefersReducedMotion()) {
-            state.replayPaused = true;
-            const pauseBtnEl = document.getElementById('replay-pause-btn');
-            if (pauseBtnEl) {
-                const lbl = pauseBtnEl.querySelector('.replay-pause-label');
-                if (lbl) lbl.textContent = 'play';
-                pauseBtnEl.classList.add('active');
+            if (!isReplaying()) {
+                if (state.timeRange.start > 0 && !state.replayRange) {
+                    state.replayRange = { startNs: state.timeRange.start, endNs: state.timeRange.end };
+                }
+                state.replayPaused = true;
+                syncReplayButtonUI();
             }
         } else {
             startFullReplay();
@@ -450,6 +479,10 @@ connect({
         // Server-side pre-computed flows — replace client-side flows if we have peers
         if (data.flows && data.flows.length > 0 && _cachedPeers.size > 0) {
             startReplay(data.flows, _cachedPeers);
+            state.replayPaused = !isReplaying();
+            syncReplayButtonUI();
+        } else {
+            syncReplayButtonUI();
         }
     }
 });
@@ -483,20 +516,9 @@ function updateSpeedUI() {
 
 const pauseBtn = document.getElementById('replay-pause-btn');
 if (pauseBtn) {
-    pauseBtn.addEventListener('click', () => {
-        if (!isReplaying()) {
-            state.replayPaused = false;
-            pauseBtn.querySelector('.replay-pause-label').textContent = 'pause';
-            pauseBtn.classList.remove('active');
-            startFullReplay();
-            return;
-        }
-        const paused = toggleReplayPause();
-        state.replayPaused = paused;
-        pauseBtn.querySelector('.replay-pause-label').textContent = paused ? 'play' : 'pause';
-        pauseBtn.classList.toggle('active', paused);
-    });
+    pauseBtn.addEventListener('click', handleToggleReplay);
 }
+syncReplayButtonUI();
 
 const slowerBtn = document.getElementById('replay-slower-btn');
 if (slowerBtn) {
@@ -527,8 +549,15 @@ if (realtimeBtn) {
 // ============================================================================
 
 function reapplyMessageFilter() {
+    if (!isReplaying()) return;
+    const wasPaused = isReplayPaused();
     if (state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
         startReplay(state.serverFlows, _cachedPeers);
+        if (wasPaused && isReplaying()) {
+            toggleReplayPause();
+        }
+        state.replayPaused = !isReplaying() || isReplayPaused();
+        syncReplayButtonUI();
     }
 }
 
@@ -536,14 +565,47 @@ document.querySelectorAll('.msg-type-chip').forEach(chip => {
     chip.addEventListener('click', () => {
         const type = chip.dataset.type;
         const isActive = chip.classList.toggle('active');
+        chip.setAttribute('aria-pressed', String(isActive));
         state.messageTypeSampleRate[type] = isActive ? 1.0 : 0;
         reapplyMessageFilter();
     });
 });
 
+// WAI-ARIA keyboard navigation for right-panel tablist (ArrowLeft / ArrowRight / Home / End)
+const tabList = document.querySelector('.panel-tabs[role="tablist"]');
+if (tabList) {
+    const tabMap = {
+        'tab-contracts': 'contracts',
+        'tab-performance': 'performance',
+        'tab-versions': 'versions',
+        'tab-os': 'os',
+        'tab-resources': 'resources',
+        'tab-checks': 'checks',
+    };
+    tabList.addEventListener('keydown', (e) => {
+        const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx !== -1) {
+            e.preventDefault();
+            const nextTab = tabs[nextIdx];
+            nextTab.focus();
+            const name = tabMap[nextTab.id];
+            if (name) switchRightTab(name);
+        }
+    });
+}
+
 // Re-render ring and tree views when theme changes
-window.addEventListener('themechange', () => {
-    updateView();
-});
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        updateView();
+    });
+}
 
 console.log('Freenet Dashboard initialized (modular)');

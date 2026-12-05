@@ -35,10 +35,16 @@ let sortedSpeeds = [];
 /**
  * Initialize the transfer chart
  */
-// Re-render on theme change
-window.addEventListener('themechange', () => {
-    if (initialized) renderTransferChart();
-});
+// Re-render on theme change (only when visible so hidden canvas keeps its size)
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        if (!initialized) return;
+        const container = document.getElementById('transfer-chart');
+        if (container && container.offsetWidth > 0 && container.offsetHeight > 0) {
+            renderTransferChart();
+        }
+    });
+}
 
 export function initTransferChart() {
     if (initialized) return;

@@ -18,34 +18,38 @@
     --accent-dark: var(--fn-accent-hover);
     --on-accent: var(--fn-on-accent);
 
-    /* Operation and topology semantic colors (light surfaces) */
+    /* Operation and topology semantic colors aligned to mood-board swatches
+       (Ink, Petrol, Sea Glass, Mist, Stone, Lichen) with >= 4.5:1 AA contrast */
     --color-connect: var(--fn-route);
     --color-put: var(--fn-warning);
     --color-get: var(--fn-success);
-    --color-update: #5856A8;
-    --color-subscribe: #A6346E;
+    --color-update: #465785;
+    --color-subscribe: #8C3D52;
     --color-error: var(--fn-danger);
     --color-warning: var(--fn-warning);
-    --color-gateway: #B4690E;
-    --color-you: #1F7A70;
+    --color-gateway: #8F5812;
+    --color-you: #2F6950;
+    --fn-scrim: rgba(16, 30, 39, 0.48);
 
     --font-mono: var(--fn-font-mono);
     --font-sans: var(--fn-font-sans);
 }
 
 [data-theme="dark"] {
-    --color-update: #A4A6E2;
-    --color-subscribe: #DF88B2;
-    --color-gateway: #E5B567;
-    --color-you: #68B8AE;
+    --color-update: #AEBEE0;
+    --color-subscribe: #E8A6B8;
+    --color-gateway: #DFC28E;
+    --color-you: #A5C99C;
+    --fn-scrim: rgba(6, 13, 18, 0.72);
 }
 
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme]) {
-        --color-update: #A4A6E2;
-        --color-subscribe: #DF88B2;
-        --color-gateway: #E5B567;
-        --color-you: #68B8AE;
+        --color-update: #AEBEE0;
+        --color-subscribe: #E8A6B8;
+        --color-gateway: #DFC28E;
+        --color-you: #A5C99C;
+        --fn-scrim: rgba(6, 13, 18, 0.72);
     }
 }
 
@@ -62,8 +66,8 @@
 }
 *::-webkit-scrollbar { width: 8px; height: 8px; }
 *::-webkit-scrollbar-track { background: var(--fn-subtle); }
-*::-webkit-scrollbar-thumb { background: var(--fn-border); border-radius: 4px; }
-*::-webkit-scrollbar-thumb:hover { background: var(--fn-control-border); }
+*::-webkit-scrollbar-thumb { background: var(--fn-control-border); border-radius: 4px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--fn-muted); }
 
 body {
     font-family: var(--fn-font-sans);
@@ -95,8 +99,6 @@ body {
     flex: 1;
     padding: 16px 24px;
     padding-bottom: 260px;
-    position: relative;
-    z-index: 1;
 }
 
 .container {

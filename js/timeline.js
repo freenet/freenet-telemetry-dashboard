@@ -18,17 +18,18 @@ const LANE_ROWS = { connect: 0, get: 1, put: 2, subscribe: 3, update: 4 };
 const NUM_LANES = 5;
 const LANE_GAP = 2;
 
-// Lane colors resolved from CSS variables (cached)
+// Lane colors and theme palette resolved from CSS variables (cached; refreshed on themechange)
 let laneColors = null;
+let cachedPalette = null;
 
 function resolveLaneColors() {
-    const pal = getThemePalette();
+    cachedPalette = getThemePalette();
     laneColors = {
-        put:       pal.put,
-        get:       pal.get,
-        update:    pal.update,
-        subscribe: pal.subscribe,
-        connect:   pal.connect,
+        put:       cachedPalette.put,
+        get:       cachedPalette.get,
+        update:    cachedPalette.update,
+        subscribe: cachedPalette.subscribe,
+        connect:   cachedPalette.connect,
     };
 }
 
@@ -144,7 +145,7 @@ export function renderExponentialTimeline() {
     const laneHeight = (height - (NUM_LANES - 1) * LANE_GAP) / NUM_LANES;
 
     // Draw lane backgrounds (theme-aware)
-    const pal = getThemePalette();
+    const pal = cachedPalette || getThemePalette();
     for (let i = 0; i < NUM_LANES; i++) {
         const y = i * (laneHeight + LANE_GAP);
         ctx.fillStyle = withAlpha(pal.subtle, 0.7);
@@ -348,8 +349,6 @@ let suppressNextClick = false; // eat the click event that follows a successful 
  */
 let _playheadCtx = null;
 function drawPlayheadOverlay(tNow, totalDurationNs, width, height) {
-    if (state.replayPlayheadMs <= 0) return;
-
     const overlay = document.getElementById('timeline-playhead-canvas');
     if (!overlay) return;
 
@@ -367,15 +366,17 @@ function drawPlayheadOverlay(tNow, totalDurationNs, width, height) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
+    if (state.replayPlayheadMs <= 0) return;
+
     const playheadNs = state.replayPlayheadMs * 1_000_000;
     const px = timeToX(playheadNs, tNow, totalDurationNs, width);
     if (px < 0 || px > width) return;
 
-    const pal = getThemePalette();
+    if (!cachedPalette) resolveLaneColors();
     ctx.beginPath();
     ctx.moveTo(px, 0);
     ctx.lineTo(px, height);
-    ctx.strokeStyle = pal.text;
+    ctx.strokeStyle = cachedPalette.text;
     ctx.lineWidth = 2;
     ctx.stroke();
 }
@@ -386,7 +387,7 @@ function drawPlayheadOverlay(tNow, totalDurationNs, width, height) {
  */
 function drawReplayHighlight(ctx, width, height, tNow, totalDurationNs) {
     const range = state.replayRange;
-    const pal = getThemePalette();
+    const pal = cachedPalette || getThemePalette();
 
     // Active drag in progress (not yet committed)
     if (isDragging && dragStartX !== null && dragCurrentX !== null) {
@@ -422,7 +423,7 @@ function drawReplayHighlight(ctx, width, height, tNow, totalDurationNs) {
     // PAUSED label in the selection region
     if (state.replayPaused) {
         const centerX = (left + right) / 2;
-        ctx.font = 'bold 11px "IBM Plex Mono", monospace';
+        ctx.font = '600 11px "IBM Plex Mono", monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
         ctx.fillStyle = pal.accent;
@@ -572,6 +573,7 @@ export function setupTimeline(callbacks) {
         canvas.style.cursor = 'crosshair';
 
         if (Math.abs(t1 - t2) < 1_000_000_000) {
+            suppressNextClick = true;
             state.replayRange = null;
             if (callbacks.onReplayRange) callbacks.onReplayRange(null);
             lastCanvasKey = null;
@@ -622,15 +624,24 @@ export function setupTimeline(callbacks) {
         renderExponentialTimeline();
     });
 
-    // Escape stops replay, Space pauses/resumes
+    // Escape stops replay, Space pauses/resumes (ignoring form fields and interactive controls)
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && state.replayRange) {
+        const target = e.target;
+        const isInteractiveTarget = target && (
+            target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.tagName === 'BUTTON' ||
+            target.tagName === 'A' ||
+            target.isContentEditable
+        );
+        if (e.key === 'Escape' && state.replayRange && !isInteractiveTarget) {
             state.replayRange = null;
             if (callbacks.onStopReplay) callbacks.onStopReplay();
             lastCanvasKey = null;
             renderExponentialTimeline();
         }
-        if (e.key === ' ' && state.replayRange) {
+        if (e.key === ' ' && !isInteractiveTarget && (state.replayRange || state.timeRange.start > 0)) {
             e.preventDefault(); // don't scroll the page
             if (callbacks.onTogglePause) callbacks.onTogglePause();
             lastCanvasKey = null;

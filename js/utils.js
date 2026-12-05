@@ -5,7 +5,7 @@
 
 // Theme and motion helpers (safe in Node test environments without DOM)
 export function isLightMode() {
-    if (typeof document === 'undefined') return false;
+    if (typeof document === 'undefined') return true;
     const attr = document.documentElement.getAttribute('data-theme');
     if (attr === 'light') return true;
     if (attr === 'dark') return false;
@@ -22,25 +22,42 @@ export function prefersReducedMotion() {
 }
 
 export function withAlpha(color, alpha) {
-    if (!color) return `rgba(36, 95, 115, ${alpha})`;
+    const a = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+    if (typeof color !== 'string' || !color.trim()) {
+        return isLightMode() ? `rgba(36, 95, 115, ${a})` : `rgba(144, 199, 210, ${a})`;
+    }
     const c = color.trim();
-    if (c.startsWith('#')) {
-        let hex = c.slice(1);
-        if (hex.length === 3) {
+
+    // Hex: #RGB, #RGBA, #RRGGBB, #RRGGBBAA
+    const hexMatch = c.match(/^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i);
+    if (hexMatch) {
+        let hex = hexMatch[1];
+        if (hex.length === 3 || hex.length === 4) {
             hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
         }
-        if (hex.length >= 6) {
-            const r = parseInt(hex.slice(0, 2), 16);
-            const g = parseInt(hex.slice(2, 4), 16);
-            const b = parseInt(hex.slice(4, 6), 16);
-            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-        }
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${b}, ${a})`;
     }
-    const rgbMatch = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+
+    // rgb()/rgba() in comma or CSS Color 4 space-separated syntax
+    const rgbMatch = c.match(
+        /^rgba?\(\s*([\d.]+%?)\s*[,\s]\s*([\d.]+%?)\s*[,\s]\s*([\d.]+%?)(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i
+    );
     if (rgbMatch) {
-        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${a})`;
     }
-    return c;
+
+    // hsl()/hsla() in comma or CSS Color 4 space-separated syntax
+    const hslMatch = c.match(
+        /^hsla?\(\s*([\d.]+(?:deg|rad|grad|turn)?)\s*[,\s]\s*([\d.]+%)\s*[,\s]\s*([\d.]+%)(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i
+    );
+    if (hslMatch) {
+        return `hsla(${hslMatch[1]}, ${hslMatch[2]}, ${hslMatch[3]}, ${a})`;
+    }
+
+    return isLightMode() ? `rgba(36, 95, 115, ${a})` : `rgba(144, 199, 210, ${a})`;
 }
 
 export function getThemePalette() {
@@ -64,11 +81,11 @@ export function getThemePalette() {
         connect: '#357E8A',
         put: '#805719',
         get: '#356347',
-        update: '#5856A8',
-        subscribe: '#A6346E',
+        update: '#465785',
+        subscribe: '#8C3D52',
         error: '#A03242',
-        gateway: '#B4690E',
-        you: '#1F7A70',
+        gateway: '#8F5812',
+        you: '#2F6950',
     } : {
         canvas: '#101E27',
         surface: '#172A34',
@@ -88,11 +105,11 @@ export function getThemePalette() {
         connect: '#82B0AF',
         put: '#E5C184',
         get: '#A5C99C',
-        update: '#A4A6E2',
-        subscribe: '#DF88B2',
+        update: '#AEBEE0',
+        subscribe: '#E8A6B8',
         error: '#F3A8AB',
-        gateway: '#E5B567',
-        you: '#68B8AE',
+        gateway: '#DFC28E',
+        you: '#A5C99C',
     };
 
     if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
@@ -178,8 +195,7 @@ export function hashToColor(hash) {
     if (!hash) return null;
     const hue = parseInt(hash.substring(0, 6), 16) % 360;
     return {
-        fill: `hsl(${hue}, 70%, 50%)`,
-        glow: `hsla(${hue}, 70%, 50%, 0.3)`
+        fill: `hsl(${hue}, 55%, 48%)`,
     };
 }
 

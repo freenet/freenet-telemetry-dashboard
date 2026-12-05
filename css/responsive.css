@@ -8,7 +8,7 @@
     .timeline-container {
         position: static;
         background: var(--fn-surface);
-        margin-top: 14px;
+        margin: 14px 12px 12px;
         border-radius: var(--fn-radius-md);
         border: 1px solid var(--fn-border);
         padding: 12px;
@@ -155,6 +155,15 @@
         gap: 8px;
     }
 
+    .header-subtitle {
+        display: none;
+    }
+
+    .msg-type-legend {
+        margin-left: 0;
+        margin-right: 0;
+    }
+
     /* Stack stats in 2x2 grid */
     .stats {
         grid-template-columns: repeat(2, 1fr);
@@ -210,8 +219,8 @@
 
     /* Timeline - minimal, full width */
     .timeline-container {
-        padding: 10px 8px 8px;
-        margin-top: 12px;
+        padding: 10px 8px 10px;
+        margin: 12px 10px 10px;
         border-radius: var(--fn-radius-md);
     }
 
@@ -225,6 +234,7 @@
 
     .timeline {
         height: 60px;
+        margin-bottom: 18px;
     }
 
     .timeline-lane-labels {
@@ -233,6 +243,11 @@
 
     .timeline-events {
         left: 0; /* Reclaim lane label space */
+        border-radius: var(--fn-radius-md);
+    }
+
+    .timeline-ticks {
+        left: 0;
     }
 
     .timeline-legend {
@@ -305,8 +320,8 @@
     }
 
     .header-logo {
-        width: 24px;
         height: 24px;
+        width: auto;
     }
 
     .header h1 {

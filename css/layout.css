@@ -16,8 +16,8 @@
 }
 
 .header-logo {
-    width: 30px;
     height: 30px;
+    width: auto;
     flex-shrink: 0;
 }
 
@@ -28,6 +28,18 @@
     line-height: var(--fn-leading-heading);
     letter-spacing: -0.025em;
     color: var(--fn-text);
+}
+
+.header-subtitle {
+    font-family: var(--fn-font-sans);
+    font-size: 0.68rem;
+    font-weight: 500;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--fn-muted);
+    padding-left: 10px;
+    border-left: 1px solid var(--fn-border);
+    line-height: 1.2;
 }
 
 .header-controls {

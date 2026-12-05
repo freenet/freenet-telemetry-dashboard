@@ -5,7 +5,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    background: rgba(16, 30, 39, 0.55);
+    background: var(--fn-scrim);
     display: flex;
     align-items: center;
     justify-content: center;

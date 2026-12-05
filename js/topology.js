@@ -10,22 +10,47 @@ import { state, SVG_SIZE, SVG_WIDTH, CENTER, RADIUS } from './state.js';
 import { hashToColor, contractKeyToLocation, getEventClass, getThemePalette, withAlpha, prefersReducedMotion } from './utils.js';
 import { updatePlayheadOverlay } from './timeline.js';
 
+// Distance chart state (declared before listeners to avoid TDZ)
+let distChartZoomed = false;
+let distChartInitialized = false;
+let lastConnectionDistances = [];
+let _lastDistCount = -1;
+let cachedRouteColor = null;
+
 // Re-render canvas charts and refresh replay particle colors on theme change
-window.addEventListener('themechange', () => {
-    const colors = getEventLineColors();
-    for (const flow of replayFlows) {
-        if (flow.eventClass) {
-            flow.color = colors[flow.eventClass] || colors.other;
+if (typeof window !== 'undefined') {
+    window.addEventListener('themechange', () => {
+        cachedRouteColor = getThemePalette().route;
+        const colors = getEventLineColors();
+        for (const flow of replayFlows) {
+            if (flow.eventClass) {
+                flow.color = colors[flow.eventClass] || colors.other;
+            }
         }
-    }
-    // Force distance chart re-render by resetting cache
-    if (typeof _lastDistCount !== 'undefined') {
+        for (const p of ringParticles) {
+            if (p.eventClass) {
+                p.color = colors[p.eventClass] || colors.other;
+            }
+        }
+        if (particleCanvas && ringParticles.length > 0) {
+            const ctx = particleCanvas.getContext('2d');
+            const dpr = window.devicePixelRatio || 1;
+            const displaySize = parseInt(particleCanvas.style.width) || SVG_SIZE;
+            const scale = displaySize / SVG_SIZE;
+            ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
+            ctx.clearRect(0, 0, SVG_WIDTH, SVG_SIZE);
+            drawRingParticles(ctx);
+        }
+        // Force distance chart re-render by resetting cache
         _lastDistCount = -1;
-        if (lastConnectionDistances && lastConnectionDistances.length > 0) {
-            renderDistChart(lastConnectionDistances);
+        if (lastConnectionDistances.length > 0) {
+            const distEl = document.getElementById('dist-chart');
+            if (distEl && distEl.offsetWidth > 0 && distEl.offsetHeight > 0) {
+                renderDistChart(lastConnectionDistances);
+            }
         }
-    }
-});
+    });
+}
 
 // Theme-aware colors for canvas rendering
 function themeColors() {
@@ -33,9 +58,6 @@ function themeColors() {
     return {
         medianLine: withAlpha(pal.muted, 0.5),
         labelText: pal.muted,
-        tooltipBg: withAlpha(pal.raised, 0.96),
-        tooltipText: pal.text,
-        tooltipBorder: pal.controlBorder,
         labelBg: withAlpha(pal.raised, 0.94),
         peerStroke: pal.border,
     };
@@ -316,6 +338,8 @@ export function startReplay(flows, peers) {
         if (peer.peer_id) peerLookup.set(peer.peer_id, peer);
     });
 
+    const eventColors = getEventLineColors();
+
     for (const flow of flows) {
         const eventClass = getEventClass(flow.eventType);
 
@@ -327,7 +351,6 @@ export function startReplay(flows, peers) {
             if ((h % 10000) / 10000 >= rate) continue;
         }
 
-        const eventColors = getEventLineColors();
         const color = eventColors[eventClass] || eventColors.other;
         const et = flow.eventType || '';
 
@@ -570,6 +593,7 @@ function startReplayLoop() {
                 flow._lastSpawn = now;
                 const particle = {
                     color: flow.color,
+                    eventClass: flow.eventClass,
                     startTime: now, duration: particleDuration,
                     style: flow.style || 'dot',
                 };
@@ -789,7 +813,7 @@ function startTreeEdgeAnimation(container) {
 
     function drawEdges(dashOffset) {
         const ctx = canvas.getContext('2d');
-        const pal = getThemePalette();
+        const routeColor = cachedRouteColor || (cachedRouteColor = getThemePalette().route);
         ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
         ctx.clearRect(0, 0, SVG_WIDTH, SVG_SIZE);
 
@@ -818,17 +842,17 @@ function startTreeEdgeAnimation(container) {
         if (hasSelection) {
             // Dim edges
             ctx.lineWidth = 0.75;
-            ctx.strokeStyle = withAlpha(pal.route, 0.12);
+            ctx.strokeStyle = withAlpha(routeColor, 0.12);
             ctx.stroke(dimPath);
             // Highlighted edges
             ctx.lineWidth = 1.5;
-            ctx.strokeStyle = withAlpha(pal.route, 0.75);
+            ctx.strokeStyle = withAlpha(routeColor, 0.75);
             ctx.stroke(highlightPath);
         } else {
             ctx.lineWidth = treeAnimEdges.length > 80 ? 0.75 : 1.25;
             ctx.strokeStyle = treeAnimEdges.length > 80
-                ? withAlpha(pal.route, 0.22)
-                : withAlpha(pal.route, 0.5);
+                ? withAlpha(routeColor, 0.22)
+                : withAlpha(routeColor, 0.5);
             ctx.stroke(normalPath);
         }
 
@@ -903,6 +927,14 @@ function getOrCreateStaticSvg() {
         </marker>
     `;
     svg.appendChild(defs);
+
+    // Outer dotted orbital hairline (echoes mood-board & routing-ring.svg)
+    const outerRing = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    outerRing.setAttribute('class', 'ring-outer-circle');
+    outerRing.setAttribute('cx', CENTER);
+    outerRing.setAttribute('cy', CENTER);
+    outerRing.setAttribute('r', RADIUS + 12);
+    svg.appendChild(outerRing);
 
     // Background ring (crisp drawn hairline, themed via CSS tokens)
     const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -1397,37 +1429,36 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
             color = isFocusConn ? focusConnColor : pal.route;
         }
 
-        // Curved connections for focused peer, straight for background
-        let cp = null;
-        if (isFocusConn) {
-            const a1 = peer1.location * 2 * Math.PI - Math.PI / 2;
-            const a2 = peer2.location * 2 * Math.PI - Math.PI / 2;
-            let angleDiff = a2 - a1;
-            while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
-            while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
-            const midAngle = a1 + angleDiff / 2;
-            const angularDist = Math.abs(angleDiff) / Math.PI;
-            const pullFrac = 0.3 + angularDist * 0.5;
-            const cpRadius = RADIUS * (1 - pullFrac);
-            cp = { x: CENTER + cpRadius * Math.cos(midAngle), y: CENTER + cpRadius * Math.sin(midAngle) };
-        }
-        lines.push({ x1: pos1.x, y1: pos1.y, x2: pos2.x, y2: pos2.y, opacity, color, cp });
+        // Gentle inward quadratic arcs (mood-board & routing-ring.svg drawn grammar)
+        const a1 = peer1.location * 2 * Math.PI - Math.PI / 2;
+        const a2 = peer2.location * 2 * Math.PI - Math.PI / 2;
+        let angleDiff = a2 - a1;
+        while (angleDiff > Math.PI) angleDiff -= 2 * Math.PI;
+        while (angleDiff < -Math.PI) angleDiff += 2 * Math.PI;
+        const midAngle = a1 + angleDiff / 2;
+        const angularDist = Math.abs(angleDiff) / Math.PI;
+        const pullFrac = isFocusConn
+            ? (0.3 + angularDist * 0.5)
+            : (0.16 + angularDist * 0.34);
+        const cpRadius = RADIUS * (1 - pullFrac);
+        const cp = { x: CENTER + cpRadius * Math.cos(midAngle), y: CENTER + cpRadius * Math.sin(midAngle) };
+        lines.push({ x1: pos1.x, y1: pos1.y, x2: pos2.x, y2: pos2.y, opacity, color, cp, isFocus: isFocusConn });
     });
 
     if (lines.length === 0) return;
 
     ctx.lineCap = 'round';
 
-    // Split into background (straight) and focused (curved/animated)
+    // Split into background (fine hairline arcs) and focused (stronger arcs)
     const bgLines = [];
     const focusLines = [];
     for (const l of lines) {
-        (l.cp ? focusLines : bgLines).push(l);
+        (l.isFocus ? focusLines : bgLines).push(l);
     }
 
-    // Background connections: straight, solid or small-network animated
+    // Background connections: delicate drawn arcs
     if (bgLines.length > 0) {
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 0.9;
         if (animateConnections) {
             ctx.setLineDash([8, 4]);
             ctx.lineDashOffset = -connectionAnimOffset;
@@ -1447,7 +1478,7 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
             ctx.beginPath();
             for (const l of batch) {
                 ctx.moveTo(l.x1, l.y1);
-                ctx.lineTo(l.x2, l.y2);
+                ctx.quadraticCurveTo(l.cp.x, l.cp.y, l.x2, l.y2);
             }
             ctx.stroke();
         }
@@ -2057,8 +2088,8 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         const stateColors = hashToColor(d.peerStateHash);
         const squareSize = d.nodeSize * 0.7;
 
-        // White border
-        ctx.fillStyle = 'white';
+        // Surface border
+        ctx.fillStyle = pal.surface;
         const bx = d.pos.x - squareSize / 2 - 1;
         const by = d.pos.y - squareSize / 2 - 1;
         ctx.fillRect(bx, by, squareSize + 2, squareSize + 2);
@@ -2068,14 +2099,21 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         ctx.fillRect(d.pos.x - squareSize / 2, d.pos.y - squareSize / 2, squareSize, squareSize);
     }
 
-    // --- Pass 3.5: Selection ring (crisp drawn concentric ring around selected peer) ---
+    // --- Pass 3.5: Crisp drawn concentric rings (selected, gateway, and self peers) ---
     for (const d of peerRenderData) {
-        if (!d.isPeerSelected) continue;
-        ctx.strokeStyle = d.isYou ? pal.you : pal.focus;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(d.pos.x, d.pos.y, d.nodeSize + 4, 0, Math.PI * 2);
-        ctx.stroke();
+        if (d.isPeerSelected) {
+            ctx.strokeStyle = d.isYou ? pal.you : pal.focus;
+            ctx.lineWidth = 1.75;
+            ctx.beginPath();
+            ctx.arc(d.pos.x, d.pos.y, d.nodeSize + 4, 0, Math.PI * 2);
+            ctx.stroke();
+        } else if (!d.isNonSubscriber && (d.isGateway || d.isYou)) {
+            ctx.strokeStyle = withAlpha(d.isYou ? pal.you : pal.gateway, 0.75);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(d.pos.x, d.pos.y, d.nodeSize + 3.5, 0, Math.PI * 2);
+            ctx.stroke();
+        }
     }
 
     // --- Pass 4: Labels (radial, collision-aware) ---
@@ -2132,10 +2170,10 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         ctx.translate(lx, ly);
         ctx.rotate(rotation);
         ctx.font = (lbl.isGateway || lbl.isYou || lbl.isPeerSelected)
-            ? 'bold 10px "IBM Plex Mono", monospace'
-            : '500 9px "IBM Plex Mono", monospace';
+            ? '600 10px "IBM Plex Mono", monospace'
+            : '400 9px "IBM Plex Mono", monospace';
         ctx.fillStyle = lbl.fillColor;
-        ctx.globalAlpha = lbl.isConnected ? 0.8 : 1;
+        ctx.globalAlpha = 1;
         ctx.textAlign = onLeft ? 'end' : 'start';
         ctx.textBaseline = 'middle';
         ctx.fillText(lbl.labelContent, 0, 0);
@@ -2303,11 +2341,6 @@ function drawMessageFlowArrows(svg, peers) {
 // Distance chart (unchanged -- already uses canvas)
 // ============================================================================
 
-// Distance chart state
-let distChartZoomed = false;
-let distChartInitialized = false;
-let lastConnectionDistances = [];
-
 // Helper: Set up dist chart click handler
 function setupDistChartZoom() {
     if (distChartInitialized) return;
@@ -2349,7 +2382,6 @@ function setupDistChartZoom() {
 }
 
 // Helper: Draw distance distribution chart into HTML overlay
-let _lastDistCount = -1;
 function drawDistanceChartOverlay(connectionDistances) {
     setupDistChartZoom();
     lastConnectionDistances = connectionDistances;
