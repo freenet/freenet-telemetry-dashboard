@@ -16,6 +16,7 @@ let initialized = false;
 
 // Track zoom state
 let isZoomed = false;
+let pendingThemeRender = false;
 
 // Theme-aware colors for canvas rendering
 function chartColors() {
@@ -41,9 +42,21 @@ if (typeof window !== 'undefined') {
         if (!initialized) return;
         const container = document.getElementById('transfer-chart');
         if (container && container.offsetWidth > 0 && container.offsetHeight > 0) {
+            pendingThemeRender = false;
             renderTransferChart();
+        } else {
+            pendingThemeRender = true;
         }
     });
+}
+
+export function renderTransferChartIfNeeded() {
+    if (!initialized || !pendingThemeRender) return;
+    const container = document.getElementById('transfer-chart');
+    if (container && container.offsetWidth > 0 && container.offsetHeight > 0) {
+        pendingThemeRender = false;
+        renderTransferChart();
+    }
 }
 
 export function initTransferChart() {

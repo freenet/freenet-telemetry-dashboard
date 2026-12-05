@@ -24,7 +24,6 @@
             if (!btn) return;
             const isDark = getEffectiveTheme() === 'dark';
             const label = isDark ? 'Switch to light mode' : 'Switch to dark mode';
-            btn.setAttribute('aria-pressed', String(isDark));
             btn.setAttribute('aria-label', label);
             btn.setAttribute('title', label);
         }
@@ -63,25 +62,25 @@
             window.dispatchEvent(new Event('themechange'));
         }
     </script>
-    <link rel="stylesheet" href="css/styles.css?v=20261204b">
+    <link rel="stylesheet" href="css/styles.css?v=20261204c">
     <script type="importmap">
     {
         "imports": {
-            "./js/app.js": "./js/app.js?v=20261204b",
-            "./js/checks.js": "./js/checks.js?v=20261204b",
-            "./js/contract-tree.js": "./js/contract-tree.js?v=20261204b",
-            "./js/contracts.js": "./js/contracts.js?v=20261204b",
-            "./js/events.js": "./js/events.js?v=20261204b",
-            "./js/metrics.js": "./js/metrics.js?v=20261204b",
-            "./js/os.js": "./js/os.js?v=20261204b",
-            "./js/resources.js": "./js/resources.js?v=20261204b",
-            "./js/state.js": "./js/state.js?v=20261204b",
-            "./js/timeline.js": "./js/timeline.js?v=20261204b",
-            "./js/topology.js": "./js/topology.js?v=20261204b",
-            "./js/transfers.js": "./js/transfers.js?v=20261204b",
-            "./js/utils.js": "./js/utils.js?v=20261204b",
-            "./js/versions.js": "./js/versions.js?v=20261204b",
-            "./js/websocket.js": "./js/websocket.js?v=20261204b"
+            "./js/app.js": "./js/app.js?v=20261204c",
+            "./js/checks.js": "./js/checks.js?v=20261204c",
+            "./js/contract-tree.js": "./js/contract-tree.js?v=20261204c",
+            "./js/contracts.js": "./js/contracts.js?v=20261204c",
+            "./js/events.js": "./js/events.js?v=20261204c",
+            "./js/metrics.js": "./js/metrics.js?v=20261204c",
+            "./js/os.js": "./js/os.js?v=20261204c",
+            "./js/resources.js": "./js/resources.js?v=20261204c",
+            "./js/state.js": "./js/state.js?v=20261204c",
+            "./js/timeline.js": "./js/timeline.js?v=20261204c",
+            "./js/topology.js": "./js/topology.js?v=20261204c",
+            "./js/transfers.js": "./js/transfers.js?v=20261204c",
+            "./js/utils.js": "./js/utils.js?v=20261204c",
+            "./js/versions.js": "./js/versions.js?v=20261204c",
+            "./js/websocket.js": "./js/websocket.js?v=20261204c"
         }
     }
     </script>
@@ -94,7 +93,7 @@
         <div class="container">
             <header class="header">
                 <div class="header-brand">
-                    <img src="assets/freenet-logo.svg" alt="" class="header-logo">
+                    <img src="assets/freenet-logo.svg" alt="" width="640" height="471" class="header-logo">
                     <h1>Freenet</h1>
                     <span class="header-subtitle">Network Telemetry</span>
                 </div>
@@ -103,7 +102,7 @@
                         <span id="status-dot" class="status-dot"></span>
                         <span id="status-text">Connecting...</span>
                     </div>
-                    <button type="button" class="theme-toggle" id="theme-toggle" title="Switch color theme" onclick="toggleTheme()" aria-label="Switch color theme" aria-pressed="false">
+                    <button type="button" class="theme-toggle" id="theme-toggle" title="Switch color theme" onclick="toggleTheme()" aria-label="Switch color theme">
                         <svg class="theme-toggle-icon theme-icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <circle cx="12" cy="12" r="4"/>
                             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
@@ -202,12 +201,12 @@
                 <div class="panel">
                     <div class="panel-header">
                         <div class="panel-tabs" role="tablist" aria-label="Dashboard panels">
-                            <button type="button" class="panel-tab active" id="tab-contracts" role="tab" aria-selected="true" aria-controls="contracts-panel-content" onclick="switchRightTab('contracts')">Contracts <span class="tab-count" id="contract-tab-count">0</span></button>
-                            <button type="button" class="panel-tab" id="tab-performance" role="tab" aria-selected="false" aria-controls="performance-panel-content" onclick="switchRightTab('performance')">Performance</button>
-                            <button type="button" class="panel-tab" id="tab-versions" role="tab" aria-selected="false" aria-controls="versions-panel-content" onclick="switchRightTab('versions')">Versions</button>
-                            <button type="button" class="panel-tab" id="tab-os" role="tab" aria-selected="false" aria-controls="os-panel-content" onclick="switchRightTab('os')" title="Operating systems">OS</button>
-                            <button type="button" class="panel-tab" id="tab-resources" role="tab" aria-selected="false" aria-controls="resources-panel-content" onclick="switchRightTab('resources')">Resources</button>
-                            <button type="button" class="panel-tab" id="tab-checks" role="tab" aria-selected="false" aria-controls="checks-panel-content" onclick="switchRightTab('checks')">Checks</button>
+                            <button type="button" class="panel-tab active" id="tab-contracts" role="tab" tabindex="0" aria-selected="true" aria-controls="contracts-panel-content" onclick="switchRightTab('contracts')">Contracts <span class="tab-count" id="contract-tab-count">0</span></button>
+                            <button type="button" class="panel-tab" id="tab-performance" role="tab" tabindex="-1" aria-selected="false" aria-controls="performance-panel-content" onclick="switchRightTab('performance')">Performance</button>
+                            <button type="button" class="panel-tab" id="tab-versions" role="tab" tabindex="-1" aria-selected="false" aria-controls="versions-panel-content" onclick="switchRightTab('versions')">Versions</button>
+                            <button type="button" class="panel-tab" id="tab-os" role="tab" tabindex="-1" aria-selected="false" aria-controls="os-panel-content" onclick="switchRightTab('os')" title="Operating systems">OS</button>
+                            <button type="button" class="panel-tab" id="tab-resources" role="tab" tabindex="-1" aria-selected="false" aria-controls="resources-panel-content" onclick="switchRightTab('resources')">Resources</button>
+                            <button type="button" class="panel-tab" id="tab-checks" role="tab" tabindex="-1" aria-selected="false" aria-controls="checks-panel-content" onclick="switchRightTab('checks')">Checks</button>
                         </div>
                     </div>
                     <div id="contracts-panel-content" role="tabpanel" aria-labelledby="tab-contracts">
@@ -286,7 +285,7 @@
                     <span id="replay-speed-label" class="replay-speed-label">1.0×</span>
                     <button type="button" id="replay-faster-btn" class="replay-ctrl-btn" title="Faster (+50%)" aria-label="Faster replay">+</button>
                     <button type="button" id="replay-realtime-btn" class="replay-ctrl-btn replay-rt-btn" title="Real-time speed" aria-label="Real-time replay speed">1:1</button>
-                    <button type="button" id="replay-pause-btn" class="replay-ctrl-btn replay-pause" title="Pause/resume (Space)" aria-label="Pause or resume replay" aria-pressed="false">
+                    <button type="button" id="replay-pause-btn" class="replay-ctrl-btn replay-pause" title="Pause/resume (Space)" aria-label="Pause replay" aria-pressed="false">
                         <span class="replay-pause-label">pause</span>
                         <span class="replay-pause-hint">space</span>
                     </button>
@@ -332,6 +331,6 @@
     </div>
 
 
-    <script type="module" src="js/app.js?v=20261204b"></script>
+    <script type="module" src="js/app.js?v=20261204c"></script>
 </body>
 </html>

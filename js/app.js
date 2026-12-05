@@ -27,7 +27,7 @@ import {
 import {
     connect, showPeerNamingPrompt, closePeerNamingPrompt, queryFlows
 } from './websocket.js';
-import { initTransferChart, addTransferEvents, addTransferEvent, renderTransferChart } from './transfers.js';
+import { initTransferChart, addTransferEvents, addTransferEvent, renderTransferChart, renderTransferChartIfNeeded } from './transfers.js';
 import { updateContractTree, getTreeStats, resetContractTree, triggerTreeMessageAnim, buildTree } from './contract-tree.js';
 import { initMetricsChart, updateMetricsChart, destroyMetricsChart } from './metrics.js';
 import { initVersionsChart, updateVersionsChart, destroyVersionsChart } from './versions.js';
@@ -126,6 +126,7 @@ function _updateViewImpl() {
     } else {
         if (topoPanelTitle) topoPanelTitle.textContent = 'Network Topology';
         overlayIds.forEach(id => { const el = document.getElementById(id); if (el) el.style.display = ''; });
+        renderTransferChartIfNeeded();
         if (ringLegend) ringLegend.style.display = 'flex';
         resetContractTree();
     }
@@ -214,6 +215,18 @@ function handleEventHover(event) {
     updateView();
 }
 
+let replayDesired = false;
+let initialReplayHandled = false;
+
+function hasCustomReplayScope() {
+    if (state.selectedContract || state.selectedPeerId) return true;
+    if (state.replayRange && state.timeRange.start > 0) {
+        return state.replayRange.startNs !== state.timeRange.start
+            || state.replayRange.endNs !== state.timeRange.end;
+    }
+    return false;
+}
+
 function syncReplayButtonUI() {
     const btn = document.getElementById('replay-pause-btn');
     if (!btn) return;
@@ -227,21 +240,21 @@ function syncReplayButtonUI() {
 function handleToggleReplay() {
     if (!isReplaying()) {
         if (state.timeRange.start === 0) return;
-        if (!state.replayRange) {
-            state.replayRange = { startNs: state.timeRange.start, endNs: state.timeRange.end };
-        }
+        replayDesired = true;
         state.replayPaused = false;
-        if (state.selectedContract || state.selectedPeerId) {
-            refreshReplay();
-        } else {
+        if (!state.replayRange || !hasCustomReplayScope()) {
             startFullReplay();
+        } else {
+            refreshReplay();
         }
         syncReplayButtonUI();
+        renderExponentialTimeline();
         return;
     }
     const paused = toggleReplayPause();
     state.replayPaused = paused;
     syncReplayButtonUI();
+    renderExponentialTimeline();
 }
 
 /**
@@ -249,6 +262,8 @@ function handleToggleReplay() {
  */
 function startFullReplay() {
     if (state.timeRange.start === 0) return;
+    replayDesired = true;
+    state.replayPaused = false;
     const range = { startNs: state.timeRange.start, endNs: state.timeRange.end };
     state.replayRange = range;
 
@@ -256,7 +271,6 @@ function startFullReplay() {
     if (!state.selectedContract && !state.selectedPeerId
         && state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
         startReplay(state.serverFlows, _cachedPeers);
-        state.replayPaused = !isReplaying();
         syncReplayButtonUI();
         return;
     }
@@ -272,6 +286,11 @@ function refreshReplay() {
     // Immediately clear old particles so stale animation doesn't linger
     // while waiting for the server to respond with new filtered flows.
     stopReplay();
+    if (!replayDesired || state.replayPaused) {
+        syncReplayButtonUI();
+        return;
+    }
+    syncReplayButtonUI();
     queryFlows(
         state.replayRange.startNs,
         state.replayRange.endNs,
@@ -285,6 +304,8 @@ function refreshReplay() {
  * null = reset to full range (not stop).
  */
 function handleReplayRange(range) {
+    replayDesired = true;
+    state.replayPaused = false;
     if (!range) {
         startFullReplay();
         return;
@@ -343,6 +364,12 @@ function switchRightTab(tab) {
     if (tabOs) tabOs.setAttribute('aria-selected', 'false');
     tabResources.setAttribute('aria-selected', 'false');
     if (tabChecks) tabChecks.setAttribute('aria-selected', 'false');
+    tabContracts.setAttribute('tabindex', '-1');
+    tabPerformance.setAttribute('tabindex', '-1');
+    tabVersions.setAttribute('tabindex', '-1');
+    if (tabOs) tabOs.setAttribute('tabindex', '-1');
+    tabResources.setAttribute('tabindex', '-1');
+    if (tabChecks) tabChecks.setAttribute('tabindex', '-1');
     destroyMetricsChart();
     destroyVersionsChart();
     destroyOsPanel();
@@ -353,34 +380,40 @@ function switchRightTab(tab) {
         performanceContent.style.display = 'flex';
         tabPerformance.classList.add('active');
         tabPerformance.setAttribute('aria-selected', 'true');
+        tabPerformance.setAttribute('tabindex', '0');
         const container = document.getElementById('metrics-chart-container');
         initMetricsChart(container);
     } else if (tab === 'versions') {
         versionsContent.style.display = 'flex';
         tabVersions.classList.add('active');
         tabVersions.setAttribute('aria-selected', 'true');
+        tabVersions.setAttribute('tabindex', '0');
         const container = document.getElementById('versions-chart-container');
         initVersionsChart(container);
     } else if (tab === 'os') {
         osContent.style.display = 'flex';
         tabOs.classList.add('active');
         tabOs.setAttribute('aria-selected', 'true');
+        tabOs.setAttribute('tabindex', '0');
         initOsPanel(document.getElementById('os-container'));
     } else if (tab === 'resources') {
         resourcesContent.style.display = 'flex';
         tabResources.classList.add('active');
         tabResources.setAttribute('aria-selected', 'true');
+        tabResources.setAttribute('tabindex', '0');
         const container = document.getElementById('resources-container');
         initResourcesPanel(container);
     } else if (tab === 'checks' && checksContent && tabChecks) {
         checksContent.style.display = 'flex';
         tabChecks.classList.add('active');
         tabChecks.setAttribute('aria-selected', 'true');
+        tabChecks.setAttribute('tabindex', '0');
         initChecksPanel(document.getElementById('checks-container'));
     } else {
         contractsContent.style.display = '';
         tabContracts.classList.add('active');
         tabContracts.setAttribute('aria-selected', 'true');
+        tabContracts.setAttribute('tabindex', '0');
     }
     updateURL();
 }
@@ -423,6 +456,7 @@ setupTimeline({
     onEventHover: handleEventHover,
     onReplayRange: handleReplayRange,
     onStopReplay: () => {
+        replayDesired = false;
         stopReplay();
         state.replayPaused = false;
         syncReplayButtonUI();
@@ -449,17 +483,19 @@ connect({
         }
         // Show the Find My Peer button if user is a peer
         showFindMyPeerButton();
-        // Auto-start full-range replay once data is loaded unless user prefers reduced motion
-        if (prefersReducedMotion()) {
-            if (!isReplaying()) {
+        // Auto-start full-range replay once on initial load unless user prefers reduced motion
+        if (!initialReplayHandled) {
+            initialReplayHandled = true;
+            if (prefersReducedMotion()) {
+                replayDesired = false;
                 if (state.timeRange.start > 0 && !state.replayRange) {
                     state.replayRange = { startNs: state.timeRange.start, endNs: state.timeRange.end };
                 }
                 state.replayPaused = true;
                 syncReplayButtonUI();
+            } else {
+                startFullReplay();
             }
-        } else {
-            startFullReplay();
         }
     },
     onMetricsData: () => {
@@ -476,14 +512,15 @@ connect({
         }
     },
     onFlowsResult: (data) => {
+        if (!replayDesired || state.replayPaused) {
+            syncReplayButtonUI();
+            return;
+        }
         // Server-side pre-computed flows — replace client-side flows if we have peers
         if (data.flows && data.flows.length > 0 && _cachedPeers.size > 0) {
             startReplay(data.flows, _cachedPeers);
-            state.replayPaused = !isReplaying();
-            syncReplayButtonUI();
-        } else {
-            syncReplayButtonUI();
         }
+        syncReplayButtonUI();
     }
 });
 
@@ -549,14 +586,24 @@ if (realtimeBtn) {
 // ============================================================================
 
 function reapplyMessageFilter() {
-    if (!isReplaying()) return;
-    const wasPaused = isReplayPaused();
+    if (!replayDesired) return;
+    const wasPaused = state.replayPaused;
+    if (hasCustomReplayScope()) {
+        if (wasPaused) {
+            stopReplay();
+            state.replayPaused = true;
+            syncReplayButtonUI();
+        } else {
+            refreshReplay();
+        }
+        return;
+    }
     if (state.serverFlows && state.serverFlows.length > 0 && _cachedPeers.size > 0) {
         startReplay(state.serverFlows, _cachedPeers);
         if (wasPaused && isReplaying()) {
             toggleReplayPause();
         }
-        state.replayPaused = !isReplaying() || isReplayPaused();
+        state.replayPaused = wasPaused;
         syncReplayButtonUI();
     }
 }

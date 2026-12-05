@@ -125,7 +125,7 @@
 .checks-mrate.warn { color: var(--fn-warning); }
 .checks-mrate.bad { color: var(--fn-danger); }
 .checks-mmed { width: 56px; flex: 0 0 auto; text-align: right; color: var(--fn-muted); font-variant-numeric: tabular-nums; }
-.checks-cell.none { background: transparent; border-style: dashed; border-color: var(--fn-border); }
+.checks-cell.none { background: transparent; border-style: dashed; border-color: var(--fn-control-border); }
 .checks-axis { color: var(--fn-muted); font-size: 10px; height: 13px; }
 .checks-axis .checks-cells { overflow: visible; }
 .checks-slot { width: 17px; flex: 0 0 auto; white-space: nowrap; overflow: visible; }

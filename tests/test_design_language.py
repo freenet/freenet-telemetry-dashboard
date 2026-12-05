@@ -63,8 +63,10 @@ def test_vendored_assets_and_importmap_targets_exist():
     assert m, "expected <script type='importmap'> in index.html"
     importmap = json.loads(m.group(1))
     imports = importmap["imports"]
-    assert "./js/utils.js" in imports
-    assert "./js/app.js" in imports
+    js_files = sorted(f for f in os.listdir(os.path.join(REPO, "js")) if f.endswith(".js"))
+    for name in js_files:
+        spec = f"./js/{name}"
+        assert spec in imports, f"js/{name} missing from index.html importmap"
     for spec, target in imports.items():
         path_only, sep, query = target.partition("?")
         assert sep == "?" and query.startswith("v="), f"unversioned importmap target: {target}"
@@ -106,6 +108,11 @@ assert.equal(withAlpha('hsl(180 40% 50% / 0.9)', 0.2), 'hsla(180, 40%, 50%, 0.2)
 assert.equal(withAlpha('#zzzzzz', 0.5).includes('NaN'), false);
 assert.equal(withAlpha(null, 0.5), 'rgba(36, 95, 115, 0.5)');
 assert.equal(withAlpha(123, 0.5), 'rgba(36, 95, 115, 0.5)');
+
+// Alpha clamping and non-finite fallback
+assert.equal(withAlpha('#245F73', -0.5), 'rgba(36, 95, 115, 0)');
+assert.equal(withAlpha('#245F73', 2.5), 'rgba(36, 95, 115, 1)');
+assert.equal(withAlpha('#245F73', Number.NaN), 'rgba(36, 95, 115, 1)');
 
 const pal = getThemePalette();
 assert.equal(pal.canvas, '#F7F8F6');

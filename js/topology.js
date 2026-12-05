@@ -491,6 +491,7 @@ export function stopReplay() {
     }
     const timeEl = document.getElementById('replay-time');
     if (timeEl) timeEl.textContent = '';
+    updatePlayheadOverlay();
 }
 
 let replayPaused = false;
@@ -2172,7 +2173,7 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         ctx.font = (lbl.isGateway || lbl.isYou || lbl.isPeerSelected)
             ? '600 10px "IBM Plex Mono", monospace'
             : '400 9px "IBM Plex Mono", monospace';
-        ctx.fillStyle = lbl.fillColor;
+        ctx.fillStyle = lbl.isNonSubscriber ? pal.muted : lbl.fillColor;
         ctx.globalAlpha = 1;
         ctx.textAlign = onLeft ? 'end' : 'start';
         ctx.textBaseline = 'middle';

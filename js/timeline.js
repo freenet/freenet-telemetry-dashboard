@@ -624,24 +624,26 @@ export function setupTimeline(callbacks) {
         renderExponentialTimeline();
     });
 
-    // Escape stops replay, Space pauses/resumes (ignoring form fields and interactive controls)
+    // Escape stops replay (except in editable fields); Space pauses/resumes (ignoring fields and buttons/links)
     document.addEventListener('keydown', (e) => {
         const target = e.target;
-        const isInteractiveTarget = target && (
+        const isEditableTarget = target && (
             target.tagName === 'INPUT' ||
             target.tagName === 'TEXTAREA' ||
             target.tagName === 'SELECT' ||
-            target.tagName === 'BUTTON' ||
-            target.tagName === 'A' ||
             target.isContentEditable
         );
-        if (e.key === 'Escape' && state.replayRange && !isInteractiveTarget) {
+        const isButtonOrLink = target && (
+            target.tagName === 'BUTTON' ||
+            target.tagName === 'A'
+        );
+        if (e.key === 'Escape' && state.replayRange && !isEditableTarget) {
             state.replayRange = null;
             if (callbacks.onStopReplay) callbacks.onStopReplay();
             lastCanvasKey = null;
             renderExponentialTimeline();
         }
-        if (e.key === ' ' && !isInteractiveTarget && (state.replayRange || state.timeRange.start > 0)) {
+        if (e.key === ' ' && !isEditableTarget && !isButtonOrLink && (state.replayRange || state.timeRange.start > 0)) {
             e.preventDefault(); // don't scroll the page
             if (callbacks.onTogglePause) callbacks.onTogglePause();
             lastCanvasKey = null;

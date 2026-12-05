@@ -284,6 +284,7 @@
 .ring-container svg {
     max-width: 100%;
     height: auto;
+    overflow: visible;
 }
 
 .peer-node {
