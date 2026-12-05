@@ -7,11 +7,17 @@
  */
 
 import { state, SVG_SIZE, SVG_WIDTH, CENTER, RADIUS } from './state.js';
-import { hashToColor, contractKeyToLocation, getEventClass } from './utils.js';
+import { hashToColor, contractKeyToLocation, getEventClass, getThemePalette, withAlpha, prefersReducedMotion } from './utils.js';
 import { updatePlayheadOverlay } from './timeline.js';
 
-// Re-render canvas charts on theme change
+// Re-render canvas charts and refresh replay particle colors on theme change
 window.addEventListener('themechange', () => {
+    const colors = getEventLineColors();
+    for (const flow of replayFlows) {
+        if (flow.eventClass) {
+            flow.color = colors[flow.eventClass] || colors.other;
+        }
+    }
     // Force distance chart re-render by resetting cache
     if (typeof _lastDistCount !== 'undefined') {
         _lastDistCount = -1;
@@ -22,19 +28,29 @@ window.addEventListener('themechange', () => {
 });
 
 // Theme-aware colors for canvas rendering
-function isLightMode() {
-    return document.documentElement.getAttribute('data-theme') === 'light';
-}
 function themeColors() {
-    const light = isLightMode();
+    const pal = getThemePalette();
     return {
-        medianLine: light ? 'rgba(0, 0, 0, 0.2)' : 'rgba(255, 255, 255, 0.25)',
-        labelText: light ? 'rgba(0, 0, 0, 0.5)' : 'rgba(255, 255, 255, 0.4)',
-        tooltipBg: light ? 'rgba(255, 255, 255, 0.95)' : 'rgba(13, 17, 23, 0.95)',
-        tooltipText: light ? '#0f172a' : '#e6edf3',
-        tooltipBorder: light ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.1)',
-        labelBg: light ? 'rgba(255, 255, 255, 0.9)' : 'rgba(13, 17, 23, 0.9)',
-        peerStroke: light ? '#c8cdd2' : '#2a2f35',
+        medianLine: withAlpha(pal.muted, 0.5),
+        labelText: pal.muted,
+        tooltipBg: withAlpha(pal.raised, 0.96),
+        tooltipText: pal.text,
+        tooltipBorder: pal.controlBorder,
+        labelBg: withAlpha(pal.raised, 0.94),
+        peerStroke: pal.border,
+    };
+}
+
+function getEventLineColors() {
+    const pal = getThemePalette();
+    return {
+        connect:   pal.connect,
+        put:       pal.put,
+        get:       pal.get,
+        update:    pal.update,
+        subscribe: pal.subscribe,
+        transfer:  pal.warning,
+        other:     pal.muted,
     };
 }
 
@@ -311,7 +327,8 @@ export function startReplay(flows, peers) {
             if ((h % 10000) / 10000 >= rate) continue;
         }
 
-        const color = EVENT_LINE_COLORS[eventClass] || EVENT_LINE_COLORS.other;
+        const eventColors = getEventLineColors();
+        const color = eventColors[eventClass] || eventColors.other;
         const et = flow.eventType || '';
 
         // Compute contract ring position for tether line
@@ -327,7 +344,7 @@ export function startReplay(flows, peers) {
             if (!peer || peer.location == null) continue;
             const pos = locationToXY(peer.location);
             replayFlows.push({
-                peerPos: pos, color, offsetMs: flow.offsetMs,
+                peerPos: pos, color, eventClass, offsetMs: flow.offsetMs,
                 txId: flow.txId, contractPos,
                 style: et.includes('broadcast') ? 'broadcast_pulse' : 'pulse',
             });
@@ -353,7 +370,7 @@ export function startReplay(flows, peers) {
             }
 
             replayFlows.push({
-                fromPos, toPos, cp, color, offsetMs: flow.offsetMs,
+                fromPos, toPos, cp, color, eventClass, offsetMs: flow.offsetMs,
                 txId: flow.txId, style, contractPos,
             });
         }
@@ -703,24 +720,25 @@ function drawRingParticles(ctx) {
         }
     }
 
-    // Subtle glow at active contract locations on the ring edge
-    const activeContracts = new Map(); // pos key → {x, y, color, alpha}
+    // Crisp concentric ring indicator at active contract locations on the ring edge
+    const activeContracts = new Map(); // pos key -> {x, y, color, alpha}
     for (const p of ringParticles) {
         if (!p.contractPos) continue;
         const t = (now - p.startTime) / p.duration;
         const key = `${p.contractPos.x|0},${p.contractPos.y|0}`;
         const existing = activeContracts.get(key);
-        const a = (1 - t) * 0.15;
+        const a = (1 - t) * 0.55;
         if (!existing || a > existing.alpha) {
             activeContracts.set(key, { x: p.contractPos.x, y: p.contractPos.y, color: p.color, alpha: a });
         }
     }
-    for (const glow of activeContracts.values()) {
-        ctx.globalAlpha = glow.alpha;
-        ctx.fillStyle = glow.color;
+    for (const marker of activeContracts.values()) {
+        ctx.globalAlpha = marker.alpha;
+        ctx.strokeStyle = marker.color;
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(glow.x, glow.y, 4, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.arc(marker.x, marker.y, 4, 0, Math.PI * 2);
+        ctx.stroke();
     }
 
     ctx.globalAlpha = 1;
@@ -767,20 +785,17 @@ function startTreeEdgeAnimation(container) {
 
     let lastFrameTime = 0;
     const FRAME_INTERVAL = 50; // ~20fps — plenty for dash animation
+    const reducedMotion = prefersReducedMotion();
 
-    function step(now) {
-        treeAnimFrame = requestAnimationFrame(step);
-        if (now - lastFrameTime < FRAME_INTERVAL) return;
-        lastFrameTime = now;
-
-        treeAnimT = (treeAnimT + 1) % 20; // dash period = 20
+    function drawEdges(dashOffset) {
         const ctx = canvas.getContext('2d');
+        const pal = getThemePalette();
         ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
         ctx.clearRect(0, 0, SVG_WIDTH, SVG_SIZE);
 
         ctx.lineCap = 'round';
-        ctx.setLineDash([4, 8]);
-        ctx.lineDashOffset = -treeAnimT;
+        ctx.setLineDash(reducedMotion ? [] : [4, 8]);
+        ctx.lineDashOffset = reducedMotion ? 0 : -dashOffset;
 
         const selPeer = state.selectedPeerId;
         const hasSelection = !!selPeer;
@@ -803,21 +818,35 @@ function startTreeEdgeAnimation(container) {
         if (hasSelection) {
             // Dim edges
             ctx.lineWidth = 0.75;
-            ctx.strokeStyle = 'rgba(133, 200, 230, 0.08)';
+            ctx.strokeStyle = withAlpha(pal.route, 0.12);
             ctx.stroke(dimPath);
             // Highlighted edges
             ctx.lineWidth = 1.5;
-            ctx.strokeStyle = 'rgba(133, 200, 230, 0.6)';
+            ctx.strokeStyle = withAlpha(pal.route, 0.75);
             ctx.stroke(highlightPath);
         } else {
             ctx.lineWidth = treeAnimEdges.length > 80 ? 0.75 : 1.25;
             ctx.strokeStyle = treeAnimEdges.length > 80
-                ? 'rgba(133, 200, 230, 0.15)'
-                : 'rgba(133, 200, 230, 0.4)';
+                ? withAlpha(pal.route, 0.22)
+                : withAlpha(pal.route, 0.5);
             ctx.stroke(normalPath);
         }
 
         ctx.setLineDash([]);
+    }
+
+    if (reducedMotion) {
+        drawEdges(0);
+        return;
+    }
+
+    function step(now) {
+        treeAnimFrame = requestAnimationFrame(step);
+        if (now - lastFrameTime < FRAME_INTERVAL) return;
+        lastFrameTime = now;
+
+        treeAnimT = (treeAnimT + 1) % 20; // dash period = 20
+        drawEdges(treeAnimT);
     }
     if (!treeAnimFrame) treeAnimFrame = requestAnimationFrame(step);
 }
@@ -854,68 +883,42 @@ function getOrCreateStaticSvg() {
 
     const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
     defs.innerHTML = `
-        <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
-            <feMerge>
-                <feMergeNode in="coloredBlur"/>
-                <feMergeNode in="SourceGraphic"/>
-            </feMerge>
-        </filter>
-        <linearGradient id="ringGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <stop offset="0%" style="stop-color:var(--bg-primary);stop-opacity:1" />
-            <stop offset="100%" style="stop-color:var(--bg-secondary);stop-opacity:1" />
-        </linearGradient>
         <marker id="arrow-connect" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="#85c8e6"/>
+            <polygon points="0 0, 8 3, 0 6" fill="var(--color-connect)"/>
         </marker>
         <marker id="arrow-put" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="#b58900"/>
+            <polygon points="0 0, 8 3, 0 6" fill="var(--color-put)"/>
         </marker>
         <marker id="arrow-get" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="#859900"/>
+            <polygon points="0 0, 8 3, 0 6" fill="var(--color-get)"/>
         </marker>
         <marker id="arrow-update" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="#6c71c4"/>
+            <polygon points="0 0, 8 3, 0 6" fill="var(--color-update)"/>
         </marker>
         <marker id="arrow-subscribe" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="#d33682"/>
+            <polygon points="0 0, 8 3, 0 6" fill="var(--color-subscribe)"/>
         </marker>
         <marker id="arrow-other" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto">
-            <polygon points="0 0, 8 3, 0 6" fill="#8b949e"/>
+            <polygon points="0 0, 8 3, 0 6" fill="var(--fn-muted)"/>
         </marker>
     `;
     svg.appendChild(defs);
 
-    // Outer glow ring
-    const glowRing = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-    glowRing.setAttribute('cx', CENTER);
-    glowRing.setAttribute('cy', CENTER);
-    glowRing.setAttribute('r', RADIUS + 5);
-    glowRing.setAttribute('fill', 'none');
-    glowRing.setAttribute('stroke', 'rgba(0, 212, 170, 0.1)');
-    glowRing.setAttribute('stroke-width', '20');
-    svg.appendChild(glowRing);
-
-    // Background ring
+    // Background ring (crisp drawn hairline, themed via CSS tokens)
     const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    ring.setAttribute('class', 'ring-circle');
     ring.setAttribute('cx', CENTER);
     ring.setAttribute('cy', CENTER);
     ring.setAttribute('r', RADIUS);
-    ring.setAttribute('fill', 'none');
-    ring.setAttribute('stroke', '#1a2a2a');
-    ring.setAttribute('stroke-width', '3');
     svg.appendChild(ring);
 
     // Inner reference circles
     [0.6, 0.3].forEach((scale) => {
         const inner = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        inner.setAttribute('class', 'ring-ref-circle');
         inner.setAttribute('cx', CENTER);
         inner.setAttribute('cy', CENTER);
         inner.setAttribute('r', RADIUS * scale);
-        inner.setAttribute('fill', 'none');
-        inner.setAttribute('stroke', 'rgba(255,255,255,0.03)');
-        inner.setAttribute('stroke-width', '1');
-        inner.setAttribute('stroke-dasharray', '4,8');
         svg.appendChild(inner);
     });
 
@@ -926,11 +929,9 @@ function getOrCreateStaticSvg() {
         const y = CENTER + (RADIUS + 18) * Math.sin(angle);
 
         const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+        text.setAttribute('class', 'ring-tick-label');
         text.setAttribute('x', x);
         text.setAttribute('y', y);
-        text.setAttribute('fill', '#484f58');
-        text.setAttribute('font-size', '9');
-        text.setAttribute('font-family', 'IBM Plex Mono, monospace');
         text.setAttribute('text-anchor', 'middle');
         text.setAttribute('dominant-baseline', 'middle');
         text.textContent = loc.toFixed(2);
@@ -1049,9 +1050,9 @@ export function updateRingSVG(peers, connections, subscriberPeerIds = new Set(),
             tick.setAttribute('y1', ringY);
             tick.setAttribute('x2', CENTER + (markerR - 10) * cosA);
             tick.setAttribute('y2', CENTER + (markerR - 10) * sinA);
-            tick.setAttribute('stroke', '#85c8e6');
+            tick.setAttribute('stroke', 'var(--fn-route)');
             tick.setAttribute('stroke-width', '1');
-            tick.setAttribute('stroke-opacity', '0.6');
+            tick.setAttribute('stroke-opacity', '0.75');
             dynamicGroup.appendChild(tick);
 
             const diamond = document.createElementNS('http://www.w3.org/2000/svg', 'text');
@@ -1060,7 +1061,7 @@ export function updateRingSVG(peers, connections, subscriberPeerIds = new Set(),
             diamond.setAttribute('text-anchor', 'middle');
             diamond.setAttribute('dominant-baseline', 'central');
             diamond.setAttribute('font-size', '26');
-            diamond.setAttribute('fill', '#85c8e6');
+            diamond.setAttribute('fill', 'var(--fn-route)');
             diamond.setAttribute('style', 'pointer-events: none;');
             diamond.textContent = '\u25CE';
             dynamicGroup.appendChild(diamond);
@@ -1201,17 +1202,17 @@ function getOrCreateTooltip(container) {
 
     tooltipEl = document.createElement('div');
     tooltipEl.id = 'peer-canvas-tooltip';
-    const tc = themeColors();
     tooltipEl.style.cssText = `
         position: absolute;
         pointer-events: none;
-        background: ${tc.tooltipBg};
-        color: ${tc.tooltipText};
-        font-family: 'IBM Plex Mono', monospace;
+        background: var(--fn-raised);
+        color: var(--fn-text);
+        font-family: var(--fn-font-mono);
         font-size: 11px;
         padding: 6px 10px;
-        border-radius: 6px;
-        border: 1px solid ${tc.tooltipBorder};
+        border-radius: var(--fn-radius-sm);
+        border: 1px solid var(--fn-control-border);
+        box-shadow: var(--fn-shadow);
         white-space: pre-line;
         z-index: 100;
         display: none;
@@ -1336,6 +1337,7 @@ function findHitTarget(mx, my) {
 // ============================================================================
 
 function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new Set()) {
+    const pal = getThemePalette();
     const contractSelected = state.selectedContract && subscriberPeerIds.size > 0;
     const CONN_HIDE_THRESHOLD = 50;
     const CONN_ANIM_THRESHOLD = 30;
@@ -1343,11 +1345,11 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
     // (the contract filter already restricts to hosting peers only)
     const hostingPeerCount = contractSelected ? subscriberPeerIds.size : peers.size;
     const showAllConnections = contractSelected || hostingPeerCount <= CONN_HIDE_THRESHOLD;
-    const animateConnections = !contractSelected && hostingPeerCount <= CONN_ANIM_THRESHOLD;
+    const animateConnections = !prefersReducedMotion() && !contractSelected && hostingPeerCount <= CONN_ANIM_THRESHOLD;
     const focusPeerId = state.selectedPeerId || null;
 
     // Determine connection color based on focused peer type
-    let focusConnColor = '58, 123, 203'; // default blue
+    let focusConnColor = pal.route;
     if (focusPeerId) {
         const isYou = focusPeerId === state.yourPeerId;
         const focusPeerData = peers.get(focusPeerId);
@@ -1356,9 +1358,9 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
             : undefined;
         const isGateway = focusPeerData?.is_gateway || lifecyclePeer?.is_gateway || focusPeerId === state.gatewayPeerId;
         if (isYou) {
-            focusConnColor = '16, 185, 129'; // emerald
+            focusConnColor = pal.you;
         } else if (isGateway) {
-            focusConnColor = '245, 158, 11'; // amber
+            focusConnColor = pal.gateway;
         }
     }
 
@@ -1388,11 +1390,11 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
         let opacity, color;
         if (contractSelected) {
             // Contract mode: only showing selected peer's connections
-            opacity = 0.5;
+            opacity = 0.55;
             color = focusConnColor;
         } else {
-            opacity = (isFocusConn && !showAllConnections) ? 0.6 : 0.3;
-            color = isFocusConn ? focusConnColor : '58, 123, 203';
+            opacity = (isFocusConn && !showAllConnections) ? 0.65 : 0.35;
+            color = isFocusConn ? focusConnColor : pal.route;
         }
 
         // Curved connections for focused peer, straight for background
@@ -1436,7 +1438,7 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
         }
         const byStyle = new Map();
         for (const l of bgLines) {
-            const key = `rgba(${l.color}, ${l.opacity})`;
+            const key = withAlpha(l.color, l.opacity);
             if (!byStyle.has(key)) byStyle.set(key, []);
             byStyle.get(key).push(l);
         }
@@ -1458,7 +1460,7 @@ function drawConnectionsCanvas(ctx, peers, connections, subscriberPeerIds = new 
         ctx.setLineDash([]);
         const byStyle = new Map();
         for (const l of focusLines) {
-            const key = `rgba(${l.color}, ${l.opacity})`;
+            const key = withAlpha(l.color, l.opacity);
             if (!byStyle.has(key)) byStyle.set(key, []);
             byStyle.get(key).push(l);
         }
@@ -1497,17 +1499,6 @@ function stopConnectionAnimation() {
 // Canvas: draw hovered event highlight line
 // ============================================================================
 
-// Event type colors for hovered event line (matches CSS vars)
-const EVENT_LINE_COLORS = {
-    connect:   '#85c8e6',
-    put:       '#b58900',
-    get:       '#859900',
-    update:    '#6c71c4',
-    subscribe: '#d33682',
-    transfer:  '#fb923c',  // warm orange
-    other:     '#9ca3af'
-};
-
 function drawHoveredEventLine(ctx, peers) {
     if (!state.hoveredEvent) return;
     const fromPeer = state.hoveredEvent.from_peer || state.hoveredEvent.peer_id;
@@ -1515,7 +1506,8 @@ function drawHoveredEventLine(ctx, peers) {
     if (!fromPeer) return;
 
     const eventClass = getEventClass(state.hoveredEvent.event_type);
-    const color = EVENT_LINE_COLORS[eventClass] || EVENT_LINE_COLORS.other;
+    const eventColors = getEventLineColors();
+    const color = eventColors[eventClass] || eventColors.other;
     const eventType = state.hoveredEvent.event_type;
 
     // Find peer positions
@@ -1574,23 +1566,15 @@ function drawHoveredEventLine(ctx, peers) {
             drawEventLabel(ctx, (x1 + x2) / 2, (y1 + y2) / 2, eventType, color);
         }
     } else {
-        // --- Single-peer highlight: pulsing ring + label ---
+        // --- Single-peer highlight: crisp concentric ring + label ---
         const px = fromPos.x;
         const py = fromPos.y;
 
-        // Outer glow
-        ctx.globalAlpha = 0.3;
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(px, py, 18, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Ring
-        ctx.globalAlpha = 0.85;
+        ctx.globalAlpha = 0.9;
         ctx.strokeStyle = color;
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(px, py, 12, 0, Math.PI * 2);
+        ctx.arc(px, py, 11, 0, Math.PI * 2);
         ctx.stroke();
 
         // Label above the peer
@@ -1634,6 +1618,8 @@ function drawSelectedTransactionArrows(ctx, peers) {
     const receiverPeers = new Map(); // peerId → {eventType, color}
     const explicitArrows = new Map(); // "from|to" → {fromPos, toPos, eventType, color}
 
+    const eventColors = getEventLineColors();
+
     // First pass: find explicit two-peer arrows and classify peers
     for (const evt of sorted) {
         const peerId = evt.peer_id;
@@ -1641,7 +1627,7 @@ function drawSelectedTransactionArrows(ctx, peers) {
         const toPeer = evt.to_peer;
         const et = evt.event_type || '';
         const eventClass = getEventClass(et);
-        const color = EVENT_LINE_COLORS[eventClass] || EVENT_LINE_COLORS.other;
+        const color = eventColors[eventClass] || eventColors.other;
 
         // Check for explicit two-peer events (from_peer ≠ to_peer)
         if (fromPeer && toPeer && fromPeer !== toPeer && peerPos.get(fromPeer) && peerPos.get(toPeer)) {
@@ -1673,7 +1659,7 @@ function drawSelectedTransactionArrows(ctx, peers) {
         const pid = first.peer_id;
         if (pid && peerPos.get(pid)) {
             const ec = getEventClass(first.event_type);
-            originPeer = { id: pid, eventType: first.event_type, color: EVENT_LINE_COLORS[ec] || EVENT_LINE_COLORS.other };
+            originPeer = { id: pid, eventType: first.event_type, color: eventColors[ec] || eventColors.other };
         }
     }
 
@@ -1697,25 +1683,20 @@ function drawSelectedTransactionArrows(ctx, peers) {
 
     ctx.save();
 
-    // Glow on origin peer
+    // Crisp drawn ring on origin peer
     if (originPeer) {
         const pos = peerPos.get(originPeer.id);
         if (pos) {
-            ctx.globalAlpha = 0.3;
-            ctx.fillStyle = originPeer.color;
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, 18, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.globalAlpha = 0.8;
+            ctx.globalAlpha = 0.9;
             ctx.strokeStyle = originPeer.color;
-            ctx.lineWidth = 2.5;
+            ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.arc(pos.x, pos.y, 12, 0, Math.PI * 2);
+            ctx.arc(pos.x, pos.y, 11, 0, Math.PI * 2);
             ctx.stroke();
         }
     }
 
-    // If no arrows to draw (single-peer transaction), glow all involved peers
+    // If no arrows to draw (single-peer transaction), ring all involved peers
     if (arrowMap.size === 0) {
         for (const evt of sorted) {
             const pid = evt.peer_id;
@@ -1723,13 +1704,8 @@ function drawSelectedTransactionArrows(ctx, peers) {
             const pos = peerPos.get(pid);
             if (!pos) continue;
             const ec = getEventClass(evt.event_type);
-            const color = EVENT_LINE_COLORS[ec] || EVENT_LINE_COLORS.other;
-            ctx.globalAlpha = 0.25;
-            ctx.fillStyle = color;
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, 16, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.globalAlpha = 0.7;
+            const color = eventColors[ec] || eventColors.other;
+            ctx.globalAlpha = 0.85;
             ctx.strokeStyle = color;
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -1817,14 +1793,15 @@ function drawEventLabel(ctx, mx, my, eventType, color) {
 // ============================================================================
 
 function drawSubscriptionLinksCanvas(ctx, peers, connections) {
+    const pal = getThemePalette();
     const subData = state.contractData[state.selectedContract];
     const tree = subData.tree || {};
 
-    // Proximity links (dashed cyan)
+    // Proximity links (dashed route teal)
     const proximityLinks = computeProximityLinks(state.selectedContract, peers, connections);
     if (proximityLinks.length > 0) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
+        ctx.strokeStyle = withAlpha(pal.route, 0.35);
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 4]);
         ctx.lineCap = 'round';
@@ -1871,8 +1848,8 @@ function drawSubscriptionLinksCanvas(ctx, peers, connections) {
 
     if (treeLines.length > 0) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(211, 54, 130, 0.9)';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = withAlpha(pal.subscribe, 0.9);
+        ctx.lineWidth = 2.25;
         ctx.lineCap = 'round';
         ctx.setLineDash([]);
         ctx.beginPath();
@@ -1890,10 +1867,10 @@ function drawSubscriptionLinksCanvas(ctx, peers, connections) {
 // ============================================================================
 
 function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, treeOverlay = null) {
+    const pal = getThemePalette();
     const { showPeerNamingPrompt } = callbacks;
     const isLargeNetwork = peers.size > 50;
     const isVeryLargeNetwork = peers.size > 500;
-    const showGlow = !isLargeNetwork;
     const showLabels = peers.size <= 15;
     const showLocationLabels = peers.size <= 20;
     const showInsideLabels = peers.size <= 12;
@@ -1942,30 +1919,26 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         const isYou = id === state.yourPeerId;
         const isSubscriber = subscriberPeerIds.has(id);
 
-        let fillColor = '#3a7bcb';
-        let glowColor = 'rgba(58, 123, 203, 0.2)';
+        let fillColor = pal.node;
         let label = '';
         let peerStateHash = null;
         let isNonSubscriber = false;
 
         if (state.selectedContract && !isSubscriber) {
             isNonSubscriber = true;
-            fillColor = '#3a4550';
-            glowColor = 'rgba(58, 69, 80, 0.15)';
+            fillColor = withAlpha(pal.muted, 0.35);
         }
 
         const peerName = peer.ip_hash ? state.peerNames[peer.ip_hash] : null;
 
         if (isGateway) {
             if (!isNonSubscriber) {
-                fillColor = '#f59e0b';
-                glowColor = 'rgba(245, 158, 11, 0.3)';
+                fillColor = pal.gateway;
             }
             label = peerName || 'GW';
         } else if (isYou) {
             if (!isNonSubscriber) {
-                fillColor = '#2aa198';
-                glowColor = 'rgba(16, 185, 129, 0.3)';
+                fillColor = pal.you;
             }
             label = peerName || 'YOU';
         } else if (peerName) {
@@ -1973,43 +1946,33 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         }
 
         if (isEventSelected) {
-            fillColor = '#dc322f';
-            glowColor = 'rgba(220, 50, 47, 0.3)';
+            fillColor = pal.danger;
         } else if (isPeerSelected && !isYou) {
-            fillColor = '#85c8e6';
-            glowColor = 'rgba(133, 200, 230, 0.4)';
+            fillColor = pal.accent;
         } else if (isEventHovered) {
-            fillColor = '#b58900';
-            glowColor = 'rgba(181, 137, 0, 0.5)';
+            fillColor = pal.warning;
         } else if (isHighlighted) {
-            fillColor = '#b58900';
-            glowColor = 'rgba(181, 137, 0, 0.3)';
+            fillColor = pal.warning;
         }
 
         const isSpecial = isEventHovered || isHighlighted || isPeerSelected || isGateway || isYou;
-        let nodeSize, glowSize;
+        let nodeSize;
         if (treeOverlay) {
             // Tree overlay: subscribers normal, non-subscribers nearly invisible
             if (isNonSubscriber) {
                 nodeSize = 1;
-                glowSize = 0;
-                fillColor = 'rgba(58, 69, 80, 0.15)';
+                fillColor = withAlpha(pal.muted, 0.18);
             } else if (isSpecial) {
                 nodeSize = 6;
-                glowSize = 10;
             } else {
                 nodeSize = 4;
-                glowSize = 7;
             }
         } else if (isVeryLargeNetwork) {
             nodeSize = isSpecial ? 3 : 2;
-            glowSize = 0; // no glow for very large networks
         } else if (isLargeNetwork) {
             nodeSize = (isSpecial || isSubscriber) ? 4 : 3;
-            glowSize = 0; // no glow for large networks
         } else {
             nodeSize = (isSpecial || isSubscriber) ? 5 : 4;
-            glowSize = isSpecial ? 9 : 7;
         }
 
         // Build tooltip text
@@ -2041,25 +2004,14 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         tooltipText += '\nClick to filter events';
 
         peerRenderData.push({
-            pos, id, peer, fillColor, glowColor, glowSize, nodeSize,
+            pos, id, peer, fillColor, nodeSize,
             isNonSubscriber, isSpecial, isYou, isGateway, isSubscriber,
             label, peerName, peerStateHash, tooltipText,
             isHighlighted, isEventSelected, isPeerSelected, isEventHovered
         });
     });
 
-    // --- Pass 1: Draw all glows (batched) ---
-    if (showGlow) {
-        for (const d of peerRenderData) {
-            if (d.glowSize <= 0) continue;
-            ctx.fillStyle = d.glowColor;
-            ctx.beginPath();
-            ctx.arc(d.pos.x, d.pos.y, d.glowSize, 0, Math.PI * 2);
-            ctx.fill();
-        }
-    }
-
-    // --- Pass 2: Draw all main circles ---
+    // --- Pass 1: Draw all main circles ---
     // For non-subscriber dots with stroke, draw separately
     // For normal dots, batch by fill color
     const colorBatches = new Map();
@@ -2116,19 +2068,13 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         ctx.fillRect(d.pos.x - squareSize / 2, d.pos.y - squareSize / 2, squareSize, squareSize);
     }
 
-    // --- Pass 3.5: Selection ring (visible ring around selected peer) ---
+    // --- Pass 3.5: Selection ring (crisp drawn concentric ring around selected peer) ---
     for (const d of peerRenderData) {
         if (!d.isPeerSelected) continue;
-        ctx.strokeStyle = d.isYou ? '#2aa198' : '#85c8e6';
+        ctx.strokeStyle = d.isYou ? pal.you : pal.focus;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(d.pos.x, d.pos.y, d.nodeSize + 4, 0, Math.PI * 2);
-        ctx.stroke();
-        // Outer glow ring
-        ctx.strokeStyle = d.isYou ? 'rgba(16, 185, 129, 0.3)' : 'rgba(133, 200, 230, 0.3)';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(d.pos.x, d.pos.y, d.nodeSize + 7, 0, Math.PI * 2);
         ctx.stroke();
     }
 
@@ -2223,11 +2169,11 @@ function drawPeersCanvas(ctx, peers, connections, subscriberPeerIds, callbacks, 
         ctx.rotate(Math.PI / 4);
 
         if (isSelected) {
-            ctx.fillStyle = '#2dd4bf'; // aquamarine/teal
+            ctx.fillStyle = pal.route;
             ctx.globalAlpha = 1;
         } else {
-            ctx.fillStyle = '#2dd4bf';
-            ctx.globalAlpha = 0.5;
+            ctx.fillStyle = pal.route;
+            ctx.globalAlpha = 0.55;
         }
 
         ctx.fillRect(-size / 2, -size / 2, size, size);
@@ -2288,10 +2234,10 @@ function drawCenterStats(svg, peers, subscriberPeerIds) {
     const countText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     countText.setAttribute('x', CENTER);
     countText.setAttribute('y', CENTER - 8);
-    countText.setAttribute('fill', state.selectedContract && visibleSubscribers === 0 ? '#484f58' : '#00d4aa');
+    countText.setAttribute('fill', state.selectedContract && visibleSubscribers === 0 ? 'var(--fn-muted)' : 'var(--fn-accent)');
     countText.setAttribute('font-size', '36');
-    countText.setAttribute('font-family', 'IBM Plex Mono, monospace');
-    countText.setAttribute('font-weight', '300');
+    countText.setAttribute('font-family', 'var(--fn-font-mono)');
+    countText.setAttribute('font-weight', '400');
     countText.setAttribute('text-anchor', 'middle');
     countText.textContent = displayCount;
     centerGroup.appendChild(countText);
@@ -2299,9 +2245,9 @@ function drawCenterStats(svg, peers, subscriberPeerIds) {
     const labelText = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     labelText.setAttribute('x', CENTER);
     labelText.setAttribute('y', CENTER + 18);
-    labelText.setAttribute('fill', '#484f58');
+    labelText.setAttribute('fill', 'var(--fn-muted)');
     labelText.setAttribute('font-size', '11');
-    labelText.setAttribute('font-family', 'IBM Plex Mono, monospace');
+    labelText.setAttribute('font-family', 'var(--fn-font-mono)');
     labelText.setAttribute('text-anchor', 'middle');
     labelText.textContent = displayLabel;
     centerGroup.appendChild(labelText);
@@ -2460,10 +2406,12 @@ function renderDistChart(connectionDistances) {
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
 
+    const pal = getThemePalette();
+
     // Fill under the curve (down to baseline)
     const gradient = ctx.createLinearGradient(0, pad, 0, pad + plotH);
-    gradient.addColorStop(0, 'hsla(265, 70%, 65%, 0.35)');
-    gradient.addColorStop(1, 'hsla(265, 60%, 45%, 0.08)');
+    gradient.addColorStop(0, withAlpha(pal.accent, 0.28));
+    gradient.addColorStop(1, withAlpha(pal.accent, 0.04));
     ctx.lineTo(pad + plotW, pad + plotH);
     ctx.lineTo(pad, pad + plotH);
     ctx.closePath();
@@ -2477,7 +2425,7 @@ function renderDistChart(connectionDistances) {
         const y = pad + plotH - (sorted[i] / maxDist) * plotH;
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'hsla(265, 70%, 65%, 0.9)';
+    ctx.strokeStyle = pal.accent;
     ctx.lineWidth = distChartZoomed ? 2 : 1.5;
     ctx.lineJoin = 'round';
     ctx.stroke();

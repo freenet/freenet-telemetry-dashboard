@@ -5,7 +5,7 @@
  */
 
 import { state } from './state.js';
-import { hashToColor, getEventClass, contractKeyToLocation } from './utils.js';
+import { hashToColor, getEventClass, contractKeyToLocation, getThemePalette, withAlpha, prefersReducedMotion } from './utils.js';
 
 // ============================================================================
 // Module state
@@ -469,18 +469,22 @@ function layoutTree(roots, children, allNodes, canvasWidth, canvasHeight) {
 // Canvas rendering
 // ============================================================================
 
-const EVENT_COLORS = {
-    connect: '#85c8e6',
-    put: '#b58900',
-    get: '#859900',
-    update: '#6c71c4',
-    subscribe: '#d33682',
-    other: '#9ca3af'
-};
+function getEventColors() {
+    const pal = getThemePalette();
+    return {
+        connect: pal.connect,
+        put: pal.put,
+        get: pal.get,
+        update: pal.update,
+        subscribe: pal.subscribe,
+        other: pal.muted,
+    };
+}
 
 function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, canvasWidth, canvasHeight) {
     const { layout, segments } = layoutData;
     const { children, parentOf, roots } = treeData;
+    const pal = getThemePalette();
 
     treeHitTargets = [];
 
@@ -505,7 +509,7 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
             // Slight curve for readability
             const midY = (pos.y + kidPos.y) / 2;
             ctx.bezierCurveTo(pos.x, midY, kidPos.x, midY, kidPos.x, kidPos.y);
-            ctx.strokeStyle = 'rgba(133, 200, 230, 0.35)';
+            ctx.strokeStyle = withAlpha(pal.route, 0.45);
             ctx.lineWidth = 1.5;
             ctx.stroke();
         }
@@ -537,13 +541,6 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
         ctx.fillStyle = anim.color;
         ctx.globalAlpha = alpha;
         ctx.fill();
-
-        // Glow
-        ctx.beginPath();
-        ctx.arc(x, y, 8, 0, Math.PI * 2);
-        ctx.fillStyle = anim.color;
-        ctx.globalAlpha = alpha * 0.3;
-        ctx.fill();
     }
     ctx.globalAlpha = 1;
     ctx.restore();
@@ -568,20 +565,16 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
         const isSeeding = ps?.is_seeding;
 
         // Determine color
-        let fillColor = '#d33682'; // default coral/pink for subscriber
-        let glowColor = 'rgba(211, 54, 130, 0.3)';
+        let fillColor = pal.subscribe;
 
         if (isGateway) {
-            fillColor = '#f59e0b';
-            glowColor = 'rgba(245, 158, 11, 0.4)';
+            fillColor = pal.gateway;
         } else if (isYou) {
-            fillColor = '#2aa198';
-            glowColor = 'rgba(16, 185, 129, 0.4)';
+            fillColor = pal.you;
         }
 
         if (isPeerSelected) {
-            fillColor = '#85c8e6';
-            glowColor = 'rgba(133, 200, 230, 0.5)';
+            fillColor = pal.accent;
         }
 
         // State hash convergence tinting
@@ -589,16 +582,6 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
         if (state.contractStates[state.selectedContract] && peerId) {
             const peerState = state.contractStates[state.selectedContract][peerId];
             if (peerState?.hash) stateHash = peerState.hash;
-        }
-
-        // Glow (skip for very small nodes)
-        if (NODE_RADIUS >= 6) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, NODE_RADIUS + 3, 0, Math.PI * 2);
-            ctx.fillStyle = glowColor;
-            ctx.fill();
-            ctx.restore();
         }
 
         // Main circle
@@ -615,8 +598,8 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
                 const sq = 5;
                 ctx.fillStyle = hc.fill;
                 ctx.fillRect(pos.x - sq / 2, pos.y - sq / 2, sq, sq);
-                ctx.strokeStyle = '#fff';
-                ctx.lineWidth = 0.5;
+                ctx.strokeStyle = pal.surface;
+                ctx.lineWidth = 0.75;
                 ctx.strokeRect(pos.x - sq / 2, pos.y - sq / 2, sq, sq);
                 ctx.restore();
             }
@@ -627,18 +610,18 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
         if (isRoot && treeHasEdges && (isSeeding || !parentOf.has(nodeId))) {
             ctx.save();
             ctx.font = '10px sans-serif';
-            ctx.fillStyle = '#b58900';
+            ctx.fillStyle = pal.warning;
             ctx.textAlign = 'center';
             ctx.fillText('\u2605', pos.x, pos.y - NODE_RADIUS - 4);
             ctx.restore();
         }
 
-        // Selection ring
+        // Crisp drawn selection ring
         if (isPeerSelected) {
             ctx.save();
             ctx.beginPath();
-            ctx.arc(pos.x, pos.y, NODE_RADIUS + 2, 0, Math.PI * 2);
-            ctx.strokeStyle = '#fff';
+            ctx.arc(pos.x, pos.y, NODE_RADIUS + 3, 0, Math.PI * 2);
+            ctx.strokeStyle = pal.focus;
             ctx.lineWidth = 2;
             ctx.stroke();
             ctx.restore();
@@ -710,7 +693,7 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
         }
 
         if (!overlaps) {
-            ctx.fillStyle = 'rgba(230, 237, 243, 0.7)';
+            ctx.fillStyle = pal.text;
             ctx.textAlign = 'center';
             ctx.fillText(lbl.text, lbl.x, lbl.y);
             placedBoxes.push(box);
@@ -737,14 +720,14 @@ function drawContractTree(ctx, layoutData, treeData, peers, subscriberPeerIds, c
 
             const pad = 20;
             ctx.setLineDash([4, 4]);
-            ctx.strokeStyle = 'rgba(220, 50, 47, 0.5)';
+            ctx.strokeStyle = withAlpha(pal.danger, 0.65);
             ctx.lineWidth = 1;
             ctx.strokeRect(minX - pad, minY - pad, maxX - minX + 2 * pad, maxY - minY + 2 * pad);
             ctx.setLineDash([]);
 
             // "disconnected" label
             ctx.font = '8px "IBM Plex Mono", monospace';
-            ctx.fillStyle = 'rgba(220, 50, 47, 0.6)';
+            ctx.fillStyle = pal.danger;
             ctx.textAlign = 'center';
             ctx.fillText('disconnected', (minX + maxX) / 2, minY - pad - 4);
         }
@@ -801,13 +784,14 @@ function getOrCreateTreeTooltip(container) {
     treeTooltipEl.style.cssText = `
         position: absolute;
         pointer-events: none;
-        background: rgba(13, 17, 23, 0.95);
-        color: #e6edf3;
-        font-family: 'IBM Plex Mono', monospace;
+        background: var(--fn-raised);
+        color: var(--fn-text);
+        font-family: var(--fn-font-mono);
         font-size: 11px;
         padding: 6px 10px;
-        border-radius: 6px;
-        border: 1px solid rgba(255,255,255,0.1);
+        border-radius: var(--fn-radius-sm);
+        border: 1px solid var(--fn-control-border);
+        box-shadow: var(--fn-shadow);
         white-space: pre-line;
         z-index: 100;
         display: none;
@@ -903,6 +887,7 @@ let lastAnimTrigger = 0;
 const ANIM_THROTTLE_MS = 100; // max 10 animations/sec from hover
 
 export function triggerTreeMessageAnim(fromId, toId, eventType) {
+    if (prefersReducedMotion()) return;
     const now = performance.now();
     if (now - lastAnimTrigger < ANIM_THROTTLE_MS) return;
     lastAnimTrigger = now;
@@ -910,7 +895,8 @@ export function triggerTreeMessageAnim(fromId, toId, eventType) {
     // Cap concurrent animations
     if (activeAnims.length > 10) return;
 
-    const color = EVENT_COLORS[getEventClass(eventType)] || EVENT_COLORS.other;
+    const eventColors = getEventColors();
+    const color = eventColors[getEventClass(eventType)] || eventColors.other;
     activeAnims.push({
         fromId, toId,
         color,
@@ -960,8 +946,8 @@ export function updateContractTree(container, peers, connections, subscriberPeer
         const ctx = canvas.getContext('2d');
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, displayWidth, minHeight);
-        ctx.font = '14px "IBM Plex Sans", sans-serif';
-        ctx.fillStyle = 'rgba(230, 237, 243, 0.5)';
+        ctx.font = '14px "Inter", system-ui, sans-serif';
+        ctx.fillStyle = getThemePalette().muted;
         ctx.textAlign = 'center';
         ctx.fillText('No subscription tree data for this contract', displayWidth / 2, minHeight / 2);
         return;

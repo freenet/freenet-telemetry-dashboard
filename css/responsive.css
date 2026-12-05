@@ -1,318 +1,323 @@
-        /* Tablet and below (768px) */
-        @media (max-width: 768px) {
-            .main-content {
-                padding: 8px 12px;
-                padding-bottom: 12px;
-            }
-
-            .timeline-container {
-                position: static;
-                background: var(--bg-primary);
-                margin-top: 16px;
-                border-radius: 16px;
-                border: 1px solid var(--border-color);
-            }
-
-            .header {
-                margin-bottom: 6px;
-            }
-
-            .header-title {
-                font-size: 1.2em;
-            }
-
-            .status-indicator {
-                font-size: 0.65em;
-            }
-
-            /* More compact stats */
-            .stats {
-                gap: 6px;
-            }
-
-            .stat {
-                padding: 6px;
-            }
-
-            .stat-value {
-                font-size: 1.3em;
-            }
-
-            .stat-label {
-                font-size: 0.6em;
-            }
-
-            .stat-hint {
-                display: none;
-            }
-
-            /* Compact op stats */
-            .op-stats-row {
-                gap: 6px;
-            }
-
-            .op-stat {
-                padding: 6px 8px;
-                gap: 6px;
-            }
-
-            .op-stat-icon {
-                font-size: 1em;
-            }
-
-            .op-stat-info {
-                font-size: 0.75em;
-            }
-
-            /* Dashboard panels */
-            .dashboard {
-                gap: 12px;
-            }
-
-            .panel {
-                padding: 12px;
-                border-radius: 12px;
-            }
-
-            .panel-header {
-                margin-bottom: 12px;
-                padding-bottom: 8px;
-            }
-
-            .panel-title {
-                font-size: 0.8em;
-            }
-
-            /* Topology ring - let canvas scale naturally */
-            .ring-container {
-                min-height: 280px;
-            }
-
-            /* Hide overlay charts on mobile — too small to be useful */
-            .topology-overlay {
-                display: none !important;
-            }
-            .transfer-backdrop {
-                display: none !important;
-            }
-            .transfer-tooltip {
-                display: none !important;
-            }
-
-            /* Events list */
-            .event-row {
-                font-size: 0.75em;
-                padding: 6px 8px;
-            }
-
-            /* Timeline - more compact, inline in document flow */
-            .timeline-container {
-                padding: 12px;
-            }
-
-            .timeline-header {
-                flex-direction: row;
-                align-items: center;
-                gap: 8px;
-                margin-bottom: 6px;
-            }
-
-            .timeline-info {
-                gap: 8px;
-            }
-
-            .timeline-time {
-                font-size: 1.3em;
-            }
-
-            .timeline {
-                height: 70px;
-            }
-
-            .timeline-labels {
-                margin-top: 4px;
-            }
-
-            /* Filter bar */
-            .filter-bar {
-                flex-wrap: wrap;
-                gap: 6px;
-            }
-
-            .filter-input {
-                width: 150px;
-            }
-        }
-
-        /* Phone (480px and below) */
-        @media (max-width: 480px) {
-            .main-content {
-                padding: 6px 8px;
-                padding-bottom: 8px;
-            }
-
-            /* Stack stats in 2x2 grid */
-            .stats {
-                grid-template-columns: repeat(2, 1fr);
-                gap: 4px;
-            }
-
-            .stat-value {
-                font-size: 1.1em;
-            }
-
-            /* Single column op stats */
-            .op-stats-row {
-                grid-template-columns: 1fr 1fr;
-                gap: 4px;
-            }
-
-            .op-stat {
-                padding: 4px 6px;
-            }
-
-            .op-stat-rates {
-                display: none;
-            }
-
-            /* Topology - more compact */
-            .ring-container {
-                min-height: 240px;
-            }
-
-            .tree-container {
-                min-height: 300px;
-                max-height: 400px;
-            }
-
-            /* Panels */
-            .panel {
-                padding: 10px;
-            }
-
-            /* Contracts - shorter list */
-            .contracts-list {
-                max-height: 200px;
-            }
-
-            .event-row {
-                font-size: 0.7em;
-                padding: 4px 6px;
-            }
-
-            .event-peer, .event-tx {
-                max-width: 60px;
-            }
-
-            /* Timeline - minimal, full width */
-            .timeline-container {
-                padding: 10px 8px 8px;
-                margin-top: 12px;
-                border-radius: 12px;
-            }
-
-            .timeline-time {
-                font-size: 1.1em;
-            }
-
-            .timeline-date {
-                font-size: 0.7em;
-            }
-
-            .timeline {
-                height: 60px;
-            }
-
-            .timeline-lane-labels {
-                display: none;
-            }
-
-            .timeline-events {
-                left: 0;  /* Reclaim lane label space */
-            }
-
-            .timeline-legend {
-                display: none;
-            }
-
-            /* Contracts list */
-            .contract-item {
-                padding: 8px;
-                font-size: 0.8em;
-            }
-
-            .contract-key {
-                font-size: 0.75em;
-            }
-
-            /* Legend - compact */
-            .topology-legend-inline {
-                gap: 6px;
-                font-size: 0.55em;
-            }
-
-            .legend-item {
-                gap: 4px;
-            }
-
-            .legend-marker {
-                width: 8px;
-                height: 8px;
-            }
-
-            .legend-line {
-                width: 14px;
-            }
-        }
-
-        /* Landscape phone */
-        @media (max-height: 500px) and (orientation: landscape) {
-            .main-content {
-                padding-bottom: 8px;
-            }
-
-            .stats {
-                display: none;
-            }
-
-            .op-stats-row {
-                display: none;
-            }
-
-            .ring-container {
-                min-height: 180px;
-            }
-
-            .timeline-container {
-                position: static;
-                padding: 8px;
-            }
-
-            .timeline-header {
-                flex-direction: row;
-                justify-content: space-between;
-            }
-        }
-
-        /* Very small screens (320px) */
-        @media (max-width: 360px) {
-            .header-brand {
-                gap: 6px;
-            }
-
-            .header-logo {
-                height: 20px;
-            }
-
-            .header-title {
-                font-size: 1em;
-            }
-
-            .stats {
-                grid-template-columns: 1fr 1fr;
-            }
-
-            .stat-value {
-                font-size: 1em;
-            }
-        }
+/* Tablet and below (768px) */
+@media (max-width: 768px) {
+    .main-content {
+        padding: 10px 12px;
+        padding-bottom: 12px;
+    }
+
+    .timeline-container {
+        position: static;
+        background: var(--fn-surface);
+        margin-top: 14px;
+        border-radius: var(--fn-radius-md);
+        border: 1px solid var(--fn-border);
+        padding: 12px;
+    }
+
+    .header {
+        margin-bottom: 10px;
+        padding-bottom: 10px;
+    }
+
+    .header h1 {
+        font-size: 1.2rem;
+    }
+
+    /* More compact stats */
+    .stats {
+        gap: 8px;
+    }
+
+    .stat {
+        padding: 8px;
+    }
+
+    .stat-value {
+        font-size: 1.25rem;
+    }
+
+    .stat-label {
+        font-size: 0.7rem;
+    }
+
+    .stat-hint {
+        display: none;
+    }
+
+    /* Compact op stats */
+    .op-stats-row {
+        gap: 6px;
+    }
+
+    .op-stat {
+        padding: 6px 8px;
+        gap: 6px;
+    }
+
+    .op-stat-icon {
+        font-size: 1em;
+    }
+
+    .op-stat-info {
+        font-size: 0.75em;
+    }
+
+    /* Dashboard panels */
+    .dashboard {
+        gap: 12px;
+    }
+
+    .panel {
+        padding: 14px;
+        border-radius: var(--fn-radius-md);
+    }
+
+    .panel-header {
+        margin-bottom: 12px;
+        padding-bottom: 8px;
+        flex-wrap: wrap;
+    }
+
+    .panel-header:has(.panel-tabs) {
+        padding-bottom: 0;
+    }
+
+    .panel-title {
+        font-size: 0.85rem;
+    }
+
+    /* Topology ring - let canvas scale naturally */
+    .ring-container {
+        min-height: 280px;
+    }
+
+    /* Hide overlay charts on mobile -- too small to be useful */
+    .topology-overlay {
+        display: none !important;
+    }
+    .transfer-backdrop {
+        display: none !important;
+    }
+    .transfer-tooltip {
+        display: none !important;
+    }
+
+    /* Events list */
+    .event-row {
+        font-size: 0.75em;
+        padding: 6px 8px;
+    }
+
+    /* Timeline - more compact, inline in document flow */
+    .timeline-header {
+        flex-direction: row;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 6px;
+    }
+
+    .timeline-info {
+        gap: 8px;
+    }
+
+    .timeline-time {
+        font-size: 1.25rem;
+    }
+
+    .timeline {
+        height: 70px;
+    }
+
+    .timeline-labels {
+        margin-top: 14px;
+    }
+
+    /* Filter bar */
+    .filter-bar {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .filter-input {
+        width: 150px;
+    }
+}
+
+/* Phone (480px and below) */
+@media (max-width: 480px) {
+    .main-content {
+        padding: 8px 10px;
+        padding-bottom: 10px;
+    }
+
+    .header {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    /* Stack stats in 2x2 grid */
+    .stats {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 6px;
+    }
+
+    .stat-value {
+        font-size: 1.15rem;
+    }
+
+    /* Single column op stats */
+    .op-stats-row {
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+    }
+
+    .op-stat {
+        padding: 4px 6px;
+    }
+
+    .op-stat-rates {
+        display: none;
+    }
+
+    /* Topology - more compact */
+    .ring-container {
+        min-height: 240px;
+    }
+
+    .tree-container {
+        min-height: 300px;
+        max-height: 400px;
+    }
+
+    /* Panels */
+    .panel {
+        padding: 10px;
+    }
+
+    /* Contracts - shorter list */
+    .contracts-list {
+        max-height: 220px;
+    }
+
+    .event-row {
+        font-size: 0.7em;
+        padding: 4px 6px;
+    }
+
+    .event-peer, .event-tx {
+        max-width: 60px;
+    }
+
+    /* Timeline - minimal, full width */
+    .timeline-container {
+        padding: 10px 8px 8px;
+        margin-top: 12px;
+        border-radius: var(--fn-radius-md);
+    }
+
+    .timeline-time {
+        font-size: 1.1rem;
+    }
+
+    .timeline-date {
+        font-size: 0.72rem;
+    }
+
+    .timeline {
+        height: 60px;
+    }
+
+    .timeline-lane-labels {
+        display: none;
+    }
+
+    .timeline-events {
+        left: 0; /* Reclaim lane label space */
+    }
+
+    .timeline-legend {
+        display: none;
+    }
+
+    /* Contracts list */
+    .contract-item {
+        padding: 8px;
+        font-size: 0.82rem;
+    }
+
+    .contract-key {
+        font-size: 0.78rem;
+    }
+
+    /* Legend - compact */
+    .topology-legend-inline {
+        gap: 6px;
+        font-size: 0.65rem;
+    }
+
+    .legend-item {
+        gap: 4px;
+    }
+
+    .legend-marker {
+        width: 8px;
+        height: 8px;
+    }
+
+    .legend-line {
+        width: 14px;
+    }
+}
+
+/* Landscape phone */
+@media (max-height: 500px) and (orientation: landscape) {
+    .main-content {
+        padding-bottom: 8px;
+    }
+
+    .stats {
+        display: none;
+    }
+
+    .op-stats-row {
+        display: none;
+    }
+
+    .ring-container {
+        min-height: 180px;
+    }
+
+    .timeline-container {
+        position: static;
+        padding: 8px;
+    }
+
+    .timeline-header {
+        flex-direction: row;
+        justify-content: space-between;
+    }
+}
+
+/* Very small screens (360px and below) */
+@media (max-width: 360px) {
+    .header-brand {
+        gap: 6px;
+    }
+
+    .header-logo {
+        width: 24px;
+        height: 24px;
+    }
+
+    .header h1 {
+        font-size: 1.05rem;
+    }
+
+    .stats {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .stat-value {
+        font-size: 1rem;
+    }
+}

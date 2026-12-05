@@ -4,7 +4,7 @@
  */
 
 import { state } from './state.js';
-import { hashToColor, formatRelativeTime, getContractActivity } from './utils.js';
+import { hashToColor, formatRelativeTime, getContractActivity, emptyStateIcon } from './utils.js';
 
 /**
  * Render a small SVG sparkline showing propagation timeline.
@@ -118,7 +118,7 @@ export function renderContractsList() {
     if (filteredContracts.length === 0) {
         list.innerHTML = `
             <div class="empty-state">
-                <div class="empty-state-icon">&#128230;</div>
+                ${emptyStateIcon('<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>')}
                 <div>${state.contractSearchText ? 'No matching contracts' : 'No contracts tracked'}</div>
             </div>
         `;
@@ -261,9 +261,9 @@ export function renderContractsList() {
         // Activity stats
         if (activity.recentUpdates > 0) {
             const lastUpdateStr = formatRelativeTime(activity.lastUpdate);
-            statsRow2.push(`<span class="contract-stat activity" title="Updates received in the last hour">&#9889; ${activity.recentUpdates} updates/hr</span>`);
+            statsRow2.push(`<span class="contract-stat activity" title="Updates received in the last hour">${activity.recentUpdates} updates/hr</span>`);
             if (lastUpdateStr) {
-                statsRow2.push(`<span class="contract-stat last-update" title="Last update received">&#128337; ${lastUpdateStr}</span>`);
+                statsRow2.push(`<span class="contract-stat last-update" title="Last update received">${lastUpdateStr}</span>`);
             }
         }
 

@@ -4,6 +4,8 @@
  * Mirrors the distance chart style: x = rank, y = speed (log scale).
  */
 
+import { getThemePalette, withAlpha } from './utils.js';
+
 // Transfer events storage
 let transferEvents = [];
 
@@ -16,14 +18,14 @@ let initialized = false;
 let isZoomed = false;
 
 // Theme-aware colors for canvas rendering
-function isLightMode() {
-    return document.documentElement.getAttribute('data-theme') === 'light';
-}
 function chartColors() {
-    const light = isLightMode();
+    const pal = getThemePalette();
     return {
-        medianLine: light ? 'rgba(0, 0, 0, 0.2)' : 'rgba(255, 255, 255, 0.25)',
-        labelText: light ? 'rgba(0, 0, 0, 0.5)' : 'rgba(255, 255, 255, 0.4)',
+        medianLine: withAlpha(pal.muted, 0.5),
+        labelText: pal.muted,
+        line: pal.route,
+        fillTop: withAlpha(pal.route, 0.28),
+        fillBottom: withAlpha(pal.route, 0.04),
     };
 }
 
@@ -177,10 +179,12 @@ export function renderTransferChart() {
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
 
+    const cc = chartColors();
+
     // Fill under curve
     const gradient = ctx.createLinearGradient(0, pad, 0, pad + plotH);
-    gradient.addColorStop(0, 'hsla(175, 70%, 55%, 0.35)');
-    gradient.addColorStop(1, 'hsla(175, 60%, 35%, 0.08)');
+    gradient.addColorStop(0, cc.fillTop);
+    gradient.addColorStop(1, cc.fillBottom);
     ctx.lineTo(pad + plotW, pad + plotH);
     ctx.lineTo(pad, pad + plotH);
     ctx.closePath();
@@ -194,7 +198,7 @@ export function renderTransferChart() {
         const y = speedToY(speeds[i], minLog, logRange, pad, plotH);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = 'hsla(175, 70%, 55%, 0.9)';
+    ctx.strokeStyle = cc.line;
     ctx.lineWidth = isZoomed ? 2 : 1.5;
     ctx.lineJoin = 'round';
     ctx.stroke();
@@ -204,7 +208,6 @@ export function renderTransferChart() {
         const medianSpeed = speeds[Math.floor(n / 2)];
         const medianY = speedToY(medianSpeed, minLog, logRange, pad, plotH);
 
-        const cc = chartColors();
         ctx.setLineDash([4, 4]);
         ctx.strokeStyle = cc.medianLine;
         ctx.lineWidth = 1;
@@ -224,7 +227,6 @@ export function renderTransferChart() {
 
     // Axis labels when zoomed
     if (isZoomed) {
-        const cc = chartColors();
         ctx.font = '10px "IBM Plex Mono", monospace';
         ctx.fillStyle = cc.labelText;
 

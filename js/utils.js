@@ -3,6 +3,138 @@
  * Pure functions with no external dependencies
  */
 
+// Theme and motion helpers (safe in Node test environments without DOM)
+export function isLightMode() {
+    if (typeof document === 'undefined') return false;
+    const attr = document.documentElement.getAttribute('data-theme');
+    if (attr === 'light') return true;
+    if (attr === 'dark') return false;
+    if (typeof window !== 'undefined' && window.matchMedia) {
+        return !window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return true;
+}
+
+export function prefersReducedMotion() {
+    return typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function withAlpha(color, alpha) {
+    if (!color) return `rgba(36, 95, 115, ${alpha})`;
+    const c = color.trim();
+    if (c.startsWith('#')) {
+        let hex = c.slice(1);
+        if (hex.length === 3) {
+            hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+        }
+        if (hex.length >= 6) {
+            const r = parseInt(hex.slice(0, 2), 16);
+            const g = parseInt(hex.slice(2, 4), 16);
+            const b = parseInt(hex.slice(4, 6), 16);
+            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+    }
+    const rgbMatch = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i);
+    if (rgbMatch) {
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+    }
+    return c;
+}
+
+export function getThemePalette() {
+    const light = isLightMode();
+    const fallback = light ? {
+        canvas: '#F7F8F6',
+        surface: '#FFFFFF',
+        subtle: '#EEF3F1',
+        raised: '#FFFFFF',
+        text: '#173442',
+        muted: '#49616C',
+        border: '#D0DCDB',
+        controlBorder: '#778F96',
+        accent: '#245F73',
+        focus: '#246D94',
+        success: '#356347',
+        warning: '#805719',
+        danger: '#A03242',
+        route: '#357E8A',
+        node: '#30586B',
+        connect: '#357E8A',
+        put: '#805719',
+        get: '#356347',
+        update: '#5856A8',
+        subscribe: '#A6346E',
+        error: '#A03242',
+        gateway: '#B4690E',
+        you: '#1F7A70',
+    } : {
+        canvas: '#101E27',
+        surface: '#172A34',
+        subtle: '#1C333D',
+        raised: '#203842',
+        text: '#E7EFEE',
+        muted: '#AABFC5',
+        border: '#344E58',
+        controlBorder: '#72929A',
+        accent: '#90C7D2',
+        focus: '#92D1E6',
+        success: '#A5C99C',
+        warning: '#E5C184',
+        danger: '#F3A8AB',
+        route: '#82B0AF',
+        node: '#A9C6D0',
+        connect: '#82B0AF',
+        put: '#E5C184',
+        get: '#A5C99C',
+        update: '#A4A6E2',
+        subscribe: '#DF88B2',
+        error: '#F3A8AB',
+        gateway: '#E5B567',
+        you: '#68B8AE',
+    };
+
+    if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+        return fallback;
+    }
+    const style = getComputedStyle(document.documentElement);
+    const read = (prop, fb) => {
+        const val = style.getPropertyValue(prop).trim();
+        return val || fb;
+    };
+
+    return {
+        canvas: read('--fn-canvas', fallback.canvas),
+        surface: read('--fn-surface', fallback.surface),
+        subtle: read('--fn-subtle', fallback.subtle),
+        raised: read('--fn-raised', fallback.raised),
+        text: read('--fn-text', fallback.text),
+        muted: read('--fn-muted', fallback.muted),
+        border: read('--fn-border', fallback.border),
+        controlBorder: read('--fn-control-border', fallback.controlBorder),
+        accent: read('--fn-accent', fallback.accent),
+        focus: read('--fn-focus', fallback.focus),
+        success: read('--fn-success', fallback.success),
+        warning: read('--fn-warning', fallback.warning),
+        danger: read('--fn-danger', fallback.danger),
+        route: read('--fn-route', fallback.route),
+        node: read('--fn-node', fallback.node),
+        connect: read('--color-connect', fallback.connect),
+        put: read('--color-put', fallback.put),
+        get: read('--color-get', fallback.get),
+        update: read('--color-update', fallback.update),
+        subscribe: read('--color-subscribe', fallback.subscribe),
+        error: read('--color-error', fallback.error),
+        gateway: read('--color-gateway', fallback.gateway),
+        you: read('--color-you', fallback.you),
+    };
+}
+
+export function emptyStateIcon(svgPaths) {
+    return `<svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${svgPaths}</svg>`;
+}
+
 // Event type classification
 export function getEventClass(eventType) {
     if (!eventType) return 'other';

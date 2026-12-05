@@ -19,6 +19,7 @@
  */
 
 import { state } from './state.js';
+import { emptyStateIcon } from './utils.js';
 
 // Container the panel is mounted into (null when the tab isn't active).
 let container = null;
@@ -85,9 +86,9 @@ function usageClass(frac) {
 function emptyStateHTML() {
     return `
         <div class="empty-state">
-            <div class="empty-state-icon">&#128190;</div>
+            ${emptyStateIcon('<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>')}
             <div>No resource-utilization data yet</div>
-            <div style="color:var(--text-muted);font-size:0.85em;margin-top:4px">
+            <div style="color:var(--fn-muted);font-size:0.85em;margin-top:4px">
                 Per-node memory / CPU / bandwidth appears as peers on 0.2.89+ report it
             </div>
         </div>`;

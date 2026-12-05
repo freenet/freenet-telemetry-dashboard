@@ -5,7 +5,7 @@
 
 // Import modules
 import { state, SVG_SIZE, SVG_WIDTH, CENTER, RADIUS } from './state.js';
-import { getEventClass, getEventLabel, formatTime } from './utils.js';
+import { getEventClass, getEventLabel, formatTime, prefersReducedMotion } from './utils.js';
 import { updateRingSVG, startReplay, stopReplay, isReplaying, adjustReplaySpeed, setReplaySpeed, getReplaySpeed, getRealtimeSpeed, toggleReplayPause } from './topology.js';
 import {
     renderTimeline, renderRuler,
@@ -304,6 +304,12 @@ function switchRightTab(tab) {
     if (tabOs) tabOs.classList.remove('active');
     tabResources.classList.remove('active');
     if (tabChecks) tabChecks.classList.remove('active');
+    tabContracts.setAttribute('aria-selected', 'false');
+    tabPerformance.setAttribute('aria-selected', 'false');
+    tabVersions.setAttribute('aria-selected', 'false');
+    if (tabOs) tabOs.setAttribute('aria-selected', 'false');
+    tabResources.setAttribute('aria-selected', 'false');
+    if (tabChecks) tabChecks.setAttribute('aria-selected', 'false');
     destroyMetricsChart();
     destroyVersionsChart();
     destroyOsPanel();
@@ -313,29 +319,35 @@ function switchRightTab(tab) {
     if (tab === 'performance') {
         performanceContent.style.display = 'flex';
         tabPerformance.classList.add('active');
+        tabPerformance.setAttribute('aria-selected', 'true');
         const container = document.getElementById('metrics-chart-container');
         initMetricsChart(container);
     } else if (tab === 'versions') {
         versionsContent.style.display = 'flex';
         tabVersions.classList.add('active');
+        tabVersions.setAttribute('aria-selected', 'true');
         const container = document.getElementById('versions-chart-container');
         initVersionsChart(container);
     } else if (tab === 'os') {
         osContent.style.display = 'flex';
         tabOs.classList.add('active');
+        tabOs.setAttribute('aria-selected', 'true');
         initOsPanel(document.getElementById('os-container'));
     } else if (tab === 'resources') {
         resourcesContent.style.display = 'flex';
         tabResources.classList.add('active');
+        tabResources.setAttribute('aria-selected', 'true');
         const container = document.getElementById('resources-container');
         initResourcesPanel(container);
     } else if (tab === 'checks') {
         checksContent.style.display = 'flex';
         tabChecks.classList.add('active');
+        tabChecks.setAttribute('aria-selected', 'true');
         initChecksPanel(document.getElementById('checks-container'));
     } else {
         contractsContent.style.display = '';
         tabContracts.classList.add('active');
+        tabContracts.setAttribute('aria-selected', 'true');
     }
     updateURL();
 }
@@ -408,8 +420,18 @@ connect({
         }
         // Show the Find My Peer button if user is a peer
         showFindMyPeerButton();
-        // Auto-start full-range replay once data is loaded
-        startFullReplay();
+        // Auto-start full-range replay once data is loaded unless user prefers reduced motion
+        if (prefersReducedMotion()) {
+            state.replayPaused = true;
+            const pauseBtnEl = document.getElementById('replay-pause-btn');
+            if (pauseBtnEl) {
+                const lbl = pauseBtnEl.querySelector('.replay-pause-label');
+                if (lbl) lbl.textContent = 'play';
+                pauseBtnEl.classList.add('active');
+            }
+        } else {
+            startFullReplay();
+        }
     },
     onMetricsData: () => {
         if (state.rightPanelTab === 'performance') {
@@ -462,6 +484,13 @@ function updateSpeedUI() {
 const pauseBtn = document.getElementById('replay-pause-btn');
 if (pauseBtn) {
     pauseBtn.addEventListener('click', () => {
+        if (!isReplaying()) {
+            state.replayPaused = false;
+            pauseBtn.querySelector('.replay-pause-label').textContent = 'pause';
+            pauseBtn.classList.remove('active');
+            startFullReplay();
+            return;
+        }
         const paused = toggleReplayPause();
         state.replayPaused = paused;
         pauseBtn.querySelector('.replay-pause-label').textContent = paused ? 'play' : 'pause';
@@ -510,6 +539,11 @@ document.querySelectorAll('.msg-type-chip').forEach(chip => {
         state.messageTypeSampleRate[type] = isActive ? 1.0 : 0;
         reapplyMessageFilter();
     });
+});
+
+// Re-render ring and tree views when theme changes
+window.addEventListener('themechange', () => {
+    updateView();
 });
 
 console.log('Freenet Dashboard initialized (modular)');

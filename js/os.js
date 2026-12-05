@@ -8,17 +8,18 @@
  */
 
 import { state } from './state.js';
+import { emptyStateIcon } from './utils.js';
 
 let container = null;
 
 const FAMILY_ORDER = ['linux', 'windows', 'macos', 'android'];
 
 const FAMILY_COLOR = {
-    linux: '#859900',
-    windows: '#3a7bcb',
-    macos: '#94a3b8',
-    android: '#6c71c4',
-    other: '#b58900',
+    linux: 'var(--fn-success)',
+    windows: 'var(--fn-accent)',
+    macos: 'var(--fn-muted)',
+    android: 'var(--color-update)',
+    other: 'var(--fn-warning)',
 };
 
 const FAMILY_LABEL = {
@@ -134,9 +135,9 @@ function percent(count, total) {
 function emptyStateHTML() {
     return `
         <div class="empty-state">
-            <div class="empty-state-icon">&#128187;</div>
+            ${emptyStateIcon('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>')}
             <div>No operating-system data yet</div>
-            <div style="color:var(--text-muted);font-size:0.85em;margin-top:4px">
+            <div style="color:var(--fn-muted);font-size:0.85em;margin-top:4px">
                 OS appears when a peer sends its startup report
             </div>
         </div>`;

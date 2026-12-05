@@ -3,35 +3,50 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='5' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='48.1' cy='8.7' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='58.3' cy='19.9' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='59' cy='34' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='51.3' cy='47.1' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='38' cy='55.5' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='23' cy='57' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='11.7' cy='49.1' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='5' cy='36' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='5.7' cy='21.9' r='4' fill='%233a7bcb'/%3E%3Ccircle cx='14.9' cy='10.7' r='4' fill='%233a7bcb'/%3E%3C/svg%3E">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='5' r='4' fill='%23245F73'/%3E%3Ccircle cx='48.1' cy='8.7' r='4' fill='%23245F73'/%3E%3Ccircle cx='58.3' cy='19.9' r='4' fill='%23245F73'/%3E%3Ccircle cx='59' cy='34' r='4' fill='%23245F73'/%3E%3Ccircle cx='51.3' cy='47.1' r='4' fill='%23245F73'/%3E%3Ccircle cx='38' cy='55.5' r='4' fill='%23245F73'/%3E%3Ccircle cx='23' cy='57' r='4' fill='%23245F73'/%3E%3Ccircle cx='11.7' cy='49.1' r='4' fill='%23245F73'/%3E%3Ccircle cx='5' cy='36' r='4' fill='%23245F73'/%3E%3Ccircle cx='5.7' cy='21.9' r='4' fill='%23245F73'/%3E%3Ccircle cx='14.9' cy='10.7' r='4' fill='%23245F73'/%3E%3C/svg%3E">
     <title>Freenet Network</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600;700&family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/styles.css?v=20261127a">
+    <link rel="stylesheet" href="css/styles.css?v=20261204a">
     <script>
         // Apply saved theme before render to avoid flash of wrong theme.
+        // Without an explicit user preference, CSS prefers-color-scheme governs.
         // Wrapped in try/catch because localStorage throws in Safari private browsing.
-        // This script is intentionally a plain <script> (not a module) so it runs
-        // synchronously before render and so toggleTheme() is accessible via onclick.
+        // Plain <script> so it runs synchronously before render and exposes toggleTheme().
         (function() {
             try {
-                if (localStorage.getItem('theme') === 'light') {
-                    document.documentElement.setAttribute('data-theme', 'light');
+                const saved = localStorage.getItem('theme');
+                if (saved === 'light' || saved === 'dark') {
+                    document.documentElement.setAttribute('data-theme', saved);
                 }
-            } catch (e) { /* localStorage unavailable (private browsing) — default to dark */ }
+            } catch (e) { /* localStorage unavailable; fall back to prefers-color-scheme */ }
+
+            if (window.matchMedia) {
+                const mq = window.matchMedia('(prefers-color-scheme: dark)');
+                const onSystemThemeChange = () => {
+                    if (!document.documentElement.hasAttribute('data-theme')) {
+                        window.dispatchEvent(new Event('themechange'));
+                    }
+                };
+                if (mq.addEventListener) {
+                    mq.addEventListener('change', onSystemThemeChange);
+                } else if (mq.addListener) {
+                    mq.addListener(onSystemThemeChange);
+                }
+            }
         })();
 
-        function toggleTheme() {
-            const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-            if (isLight) {
-                document.documentElement.removeAttribute('data-theme');
-                try { localStorage.removeItem('theme'); } catch (e) {}
-            } else {
-                document.documentElement.setAttribute('data-theme', 'light');
-                try { localStorage.setItem('theme', 'light'); } catch (e) {}
+        function getEffectiveTheme() {
+            const attr = document.documentElement.getAttribute('data-theme');
+            if (attr === 'light' || attr === 'dark') return attr;
+            if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+                return 'dark';
             }
-            // Notify canvas-based charts to re-render with new theme colors
+            return 'light';
+        }
+
+        function toggleTheme() {
+            const next = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
+            document.documentElement.setAttribute('data-theme', next);
+            try { localStorage.setItem('theme', next); } catch (e) {}
             window.dispatchEvent(new Event('themechange'));
         }
     </script>
@@ -44,8 +59,8 @@
         <div class="container">
             <header class="header">
                 <div class="header-brand">
-                    <img src="https://freenet.org/freenet_logo.svg" alt="Freenet" class="header-logo">
-                    <h1>FREENET</h1>
+                    <img src="assets/freenet-logo.svg" alt="Freenet" class="header-logo">
+                    <h1>Freenet</h1>
                 </div>
                 <div class="header-controls">
                     <div class="status-badge">
@@ -104,7 +119,7 @@
                         <span class="legend-item"><span class="legend-marker gateway"></span>Gateway</span>
                         <span class="legend-item"><span class="legend-marker peer"></span>Peer</span>
                         <span class="legend-item"><span class="legend-line connection"></span>Connection</span>
-                        <span class="legend-item"><span style="color:#85c8e6; font-size:12px; margin-right:3px;">&#9678;</span>Contract Location</span>
+                        <span class="legend-item"><span class="legend-contract-marker" aria-hidden="true">&#9678;</span>Contract Location</span>
                         <span class="legend-item find-my-peer" id="find-my-peer-btn" style="display: none;" onclick="findMyPeer()"><span class="legend-marker you"></span><a href="#" onclick="event.preventDefault()">Find My Peer</a></span>
                     </div>
                     <div class="topology-legend-inline" id="tree-legend" style="display: none;">
@@ -116,7 +131,7 @@
                     </div>
                     <div class="ring-container" id="ring-container">
                         <div class="empty-state">
-                            <div class="empty-state-icon">&#9673;</div>
+                            <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
                             <div>Loading network state...</div>
                         </div>
                     </div>
@@ -150,13 +165,13 @@
 
                 <div class="panel">
                     <div class="panel-header">
-                        <div class="panel-tabs">
-                            <button class="panel-tab active" id="tab-contracts" onclick="switchRightTab('contracts')">Contracts <span class="tab-count" id="contract-tab-count">0</span></button>
-                            <button class="panel-tab" id="tab-performance" onclick="switchRightTab('performance')">Performance</button>
-                            <button class="panel-tab" id="tab-versions" onclick="switchRightTab('versions')">Versions</button>
-                            <button class="panel-tab" id="tab-os" onclick="switchRightTab('os')" title="Operating systems">OS</button>
-                            <button class="panel-tab" id="tab-resources" onclick="switchRightTab('resources')">Resources</button>
-                            <button class="panel-tab" id="tab-checks" onclick="switchRightTab('checks')">Checks</button>
+                        <div class="panel-tabs" role="tablist" aria-label="Dashboard panels">
+                            <button class="panel-tab active" id="tab-contracts" role="tab" aria-selected="true" onclick="switchRightTab('contracts')">Contracts <span class="tab-count" id="contract-tab-count">0</span></button>
+                            <button class="panel-tab" id="tab-performance" role="tab" aria-selected="false" onclick="switchRightTab('performance')">Performance</button>
+                            <button class="panel-tab" id="tab-versions" role="tab" aria-selected="false" onclick="switchRightTab('versions')">Versions</button>
+                            <button class="panel-tab" id="tab-os" role="tab" aria-selected="false" onclick="switchRightTab('os')" title="Operating systems">OS</button>
+                            <button class="panel-tab" id="tab-resources" role="tab" aria-selected="false" onclick="switchRightTab('resources')">Resources</button>
+                            <button class="panel-tab" id="tab-checks" role="tab" aria-selected="false" onclick="switchRightTab('checks')">Checks</button>
                         </div>
                     </div>
                     <div id="contracts-panel-content">
@@ -167,11 +182,11 @@
                         <button class="filter-clear-all" id="clear-all-btn" onclick="clearAllFilters()" style="display: none;">Clear all</button>
                     </div>
                     <div class="contracts-search">
-                        <input type="text" class="contract-search-input" id="contract-search" placeholder="Search by contract ID prefix...">
+                        <input type="text" class="contract-search-input" id="contract-search" aria-label="Search contracts by ID prefix" placeholder="Search by contract ID prefix...">
                     </div>
                     <div class="contracts-list" id="contracts-list">
                         <div class="empty-state">
-                            <div class="empty-state-icon">&#128230;</div>
+                            <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
                             <div>No contracts with activity</div>
                         </div>
                     </div>
@@ -179,7 +194,7 @@
                     <div id="performance-panel-content" class="performance-panel" style="display: none;">
                         <div class="metrics-chart-container" id="metrics-chart-container">
                             <div class="empty-state">
-                                <div class="empty-state-icon">&#128200;</div>
+                                <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19h18"/><path d="M5 15l4-5 4 3 6-7"/></svg>
                                 <div>Loading performance data...</div>
                             </div>
                         </div>
@@ -187,7 +202,7 @@
                     <div id="versions-panel-content" class="performance-panel" style="display: none;">
                         <div class="metrics-chart-container" id="versions-chart-container">
                             <div class="empty-state">
-                                <div class="empty-state-icon">&#128230;</div>
+                                <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
                                 <div>Loading version data...</div>
                             </div>
                         </div>
@@ -195,7 +210,7 @@
                     <div id="os-panel-content" class="performance-panel" style="display: none;">
                         <div class="os-container" id="os-container">
                             <div class="empty-state">
-                                <div class="empty-state-icon">&#128187;</div>
+                                <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
                                 <div>Loading operating systems...</div>
                             </div>
                         </div>
@@ -203,7 +218,7 @@
                     <div id="resources-panel-content" class="performance-panel" style="display: none;">
                         <div class="resources-container" id="resources-container">
                             <div class="empty-state">
-                                <div class="empty-state-icon">&#128190;</div>
+                                <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
                                 <div>Loading resource data...</div>
                             </div>
                         </div>
@@ -211,7 +226,7 @@
                     <div id="checks-panel-content" class="performance-panel" style="display: none;">
                         <div class="checks-container" id="checks-container">
                             <div class="empty-state">
-                                <div class="empty-state-icon">&#129522;</div>
+                                <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
                                 <div>Loading network checks...</div>
                             </div>
                         </div>
@@ -231,11 +246,11 @@
                 </div>
                 <span id="replay-time" class="replay-time"></span>
                 <div class="replay-controls">
-                    <button id="replay-slower-btn" class="replay-ctrl-btn" title="Slower (−50%)">−</button>
+                    <button id="replay-slower-btn" class="replay-ctrl-btn" title="Slower (−50%)" aria-label="Slower replay">−</button>
                     <span id="replay-speed-label" class="replay-speed-label">1.0×</span>
-                    <button id="replay-faster-btn" class="replay-ctrl-btn" title="Faster (+50%)">+</button>
-                    <button id="replay-realtime-btn" class="replay-ctrl-btn replay-rt-btn" title="Real-time speed">1:1</button>
-                    <button id="replay-pause-btn" class="replay-ctrl-btn replay-pause" title="Pause/resume (Space)">
+                    <button id="replay-faster-btn" class="replay-ctrl-btn" title="Faster (+50%)" aria-label="Faster replay">+</button>
+                    <button id="replay-realtime-btn" class="replay-ctrl-btn replay-rt-btn" title="Real-time speed" aria-label="Real-time replay speed">1:1</button>
+                    <button id="replay-pause-btn" class="replay-ctrl-btn replay-pause" title="Pause/resume (Space)" aria-label="Pause or resume replay">
                         <span class="replay-pause-label">pause</span>
                         <span class="replay-pause-hint">space</span>
                     </button>
@@ -271,7 +286,7 @@
                         <span class="op-badge">GET</span>
                         <span>Transaction Details</span>
                     </div>
-                    <button class="tx-detail-close" onclick="closeTransactionDetail()">&times;</button>
+                    <button class="tx-detail-close" onclick="closeTransactionDetail()" aria-label="Close transaction details">&times;</button>
                 </div>
                 <div class="tx-detail-gantt" id="tx-detail-gantt">
                     <!-- Events rendered here -->
@@ -281,6 +296,6 @@
     </div>
 
 
-    <script type="module" src="js/app.js?v=20261127a"></script>
+    <script type="module" src="js/app.js?v=20261204a"></script>
 </body>
 </html>

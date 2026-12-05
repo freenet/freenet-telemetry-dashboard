@@ -4,38 +4,37 @@
  */
 
 import { state } from './state.js';
+import { isLightMode, getThemePalette, withAlpha, emptyStateIcon } from './utils.js';
 
 let chart = null;
 let chartCanvas = null;
 
-function isLightMode() {
-    return document.documentElement.getAttribute('data-theme') === 'light';
-}
-
 function getChartColors() {
-    const light = isLightMode();
+    const pal = getThemePalette();
     return {
-        grid: light ? 'rgba(148, 163, 184, 0.25)' : 'rgba(48, 54, 61, 0.3)',
-        text: light ? '#475569' : '#8b949e',
-        textMuted: light ? '#94a3b8' : '#484f58',
-        other: light ? '#94a3b8' : '#484f58',
-        tooltipBg: light ? 'rgba(255, 255, 255, 0.95)' : 'rgba(13, 17, 23, 0.95)',
-        tooltipBorder: light ? 'rgba(0, 0, 0, 0.12)' : 'rgba(48, 54, 61, 0.6)',
-        tooltipTitle: light ? '#0f172a' : '#e6edf3',
-        tooltipBody: light ? '#475569' : '#8b949e',
+        grid: withAlpha(pal.border, 0.55),
+        text: pal.text,
+        textMuted: pal.muted,
+        other: pal.muted,
+        tooltipBg: withAlpha(pal.raised, 0.96),
+        tooltipBorder: pal.controlBorder,
+        tooltipTitle: pal.text,
+        tooltipBody: pal.muted,
     };
 }
 
 /**
  * Generate a color for a version based on its position in the sorted list.
- * Newest version = bright cyan/green, oldest = dim warm red/orange.
- * Uses HSL interpolation: hue 160 (cyan-green) → 0 (red), saturation 80→50%, lightness 65→40%.
+ * Newest version = cool sea-teal, oldest = warm brick-ochre, tuned for current theme.
  */
 function versionColor(index, total) {
+    const light = isLightMode();
     const t = total <= 1 ? 0 : index / (total - 1); // 0 = newest, 1 = oldest
-    const h = Math.round(160 * (1 - t));             // 160 (green) → 0 (red)
-    const s = Math.round(80 - 30 * t);               // 80% → 50%
-    const l = Math.round(65 - 25 * t);               // 65% → 40%
+    const h = Math.round(188 * (1 - t) + 12 * t);    // sea-teal -> warm brick
+    const s = Math.round(48 - 10 * t);               // calm, restrained saturation
+    const l = light
+        ? Math.round(36 + 8 * t)                     // darker for contrast on white
+        : Math.round(68 - 10 * t);                   // lighter for contrast on #172A34
     return `hsl(${h}, ${s}%, ${l}%)`;
 }
 
@@ -152,7 +151,7 @@ export function initVersionsChart(container) {
 
     const data = state.versionRollout;
     if (!data || !data.series || data.series.length === 0) {
-        container.innerHTML = '<div class="empty-state"><div class="empty-state-icon">&#128230;</div><div>No version data available yet</div><div style="color:var(--text-muted);font-size:0.85em;margin-top:4px">Version data appears as peers connect</div></div>';
+        container.innerHTML = `<div class="empty-state">${emptyStateIcon('<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>')}<div>No version data available yet</div><div style="color:var(--fn-muted);font-size:0.85em;margin-top:4px">Version data appears as peers connect</div></div>`;
         return;
     }
 
@@ -160,7 +159,7 @@ export function initVersionsChart(container) {
     const versions = data.versions || [];
 
     if (versions.length === 0) {
-        container.innerHTML = '<div class="empty-state"><div class="empty-state-icon">&#128230;</div><div>No version data available yet</div></div>';
+        container.innerHTML = `<div class="empty-state">${emptyStateIcon('<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>')}<div>No version data available yet</div></div>`;
         return;
     }
 
@@ -288,6 +287,9 @@ export function destroyVersionsChart() {
 window.addEventListener('themechange', () => {
     if (!chart) return;
     const CC = getChartColors();
+    if (state.versionRollout?.series && state.versionRollout?.versions) {
+        chart.data.datasets = buildDatasets(state.versionRollout.series, state.versionRollout.versions);
+    }
     chart.options.plugins.legend.labels.color = CC.text;
     chart.options.plugins.tooltip.backgroundColor = CC.tooltipBg;
     chart.options.plugins.tooltip.borderColor = CC.tooltipBorder;

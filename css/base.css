@@ -1,110 +1,105 @@
-        :root {
-            --bg-primary: #06080c;
-            --bg-secondary: #0d1117;
-            --bg-tertiary: #161b22;
-            --bg-panel: rgba(13, 17, 23, 0.8);
-            --border-color: rgba(48, 54, 61, 0.6);
-            --border-glow: rgba(58, 123, 203, 0.2);
+:root,
+[data-theme="light"] {
+    --bg-primary: var(--fn-canvas);
+    --bg-secondary: var(--fn-subtle);
+    --bg-tertiary: var(--fn-subtle);
+    --bg-panel: var(--fn-surface);
+    --bg-raised: var(--fn-raised);
+    --border-color: var(--fn-border);
+    --border-control: var(--fn-control-border);
 
-            --text-primary: #e6edf3;
-            --text-secondary: #8b949e;
-            --text-muted: #484f58;
+    --text-primary: var(--fn-text);
+    --text-secondary: var(--fn-muted);
+    --text-muted: var(--fn-muted);
 
-            /* Freenet brand colors */
-            --accent-primary: #3a7bcb;
-            --accent-light: #85c8e6;
-            --accent-dark: #26569f;
-            --accent-glow: rgba(58, 123, 203, 0.4);
+    --accent-primary: var(--fn-accent);
+    --accent-hover: var(--fn-accent-hover);
+    --accent-light: var(--fn-route);
+    --accent-dark: var(--fn-accent-hover);
+    --on-accent: var(--fn-on-accent);
 
-            /* Event/op colors: Solarized accents paired with brand cyan for conn.
-               Hand-picked palette (Ethan Schoonover, 2011) avoids the Tailwind-default
-               look and stays legible against #06080c. */
-            --color-connect: #85c8e6;
-            --color-put: #b58900;
-            --color-get: #859900;
-            --color-update: #6c71c4;
-            --color-subscribe: #d33682;
-            --color-error: #dc322f;
+    /* Operation and topology semantic colors (light surfaces) */
+    --color-connect: var(--fn-route);
+    --color-put: var(--fn-warning);
+    --color-get: var(--fn-success);
+    --color-update: #5856A8;
+    --color-subscribe: #A6346E;
+    --color-error: var(--fn-danger);
+    --color-warning: var(--fn-warning);
+    --color-gateway: #B4690E;
+    --color-you: #1F7A70;
 
-            --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-            --font-sans: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-        }
+    --font-mono: var(--fn-font-mono);
+    --font-sans: var(--fn-font-sans);
+}
 
-        /* Light mode overrides */
-        [data-theme="light"] {
-            --bg-primary: #f0f4f8;
-            --bg-secondary: #e2e8f0;
-            --bg-tertiary: #cbd5e1;
-            --bg-panel: rgba(255, 255, 255, 0.85);
-            --border-color: rgba(148, 163, 184, 0.5);
-            --border-glow: rgba(58, 123, 203, 0.15);
-            --text-primary: #0f172a;
-            --text-secondary: #475569;
-            --text-muted: #94a3b8;
-        }
+[data-theme="dark"] {
+    --color-update: #A4A6E2;
+    --color-subscribe: #DF88B2;
+    --color-gateway: #E5B567;
+    --color-you: #68B8AE;
+}
 
-        [data-theme="light"] body::before {
-            background:
-                radial-gradient(ellipse at 50% 0%, rgba(58, 123, 203, 0.03) 0%, transparent 55%);
-        }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+        --color-update: #A4A6E2;
+        --color-subscribe: #DF88B2;
+        --color-gateway: #E5B567;
+        --color-you: #68B8AE;
+    }
+}
 
-        [data-theme="light"] .contract-search-input {
-            background: rgba(255, 255, 255, 0.8);
-        }
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
 
-        [data-theme="light"] * {
-            scrollbar-color: #94a3b8 var(--bg-secondary);
-        }
-        [data-theme="light"] *::-webkit-scrollbar-thumb { background: #94a3b8; }
-        [data-theme="light"] *::-webkit-scrollbar-thumb:hover { background: #64748b; }
+/* Scrollbars */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--fn-control-border) var(--fn-subtle);
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: var(--fn-subtle); }
+*::-webkit-scrollbar-thumb { background: var(--fn-border); border-radius: 4px; }
+*::-webkit-scrollbar-thumb:hover { background: var(--fn-control-border); }
 
-        * { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: var(--fn-font-sans);
+    background: var(--fn-canvas);
+    color: var(--fn-text);
+    line-height: var(--fn-leading);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+}
 
-        /* Scrollbars (light mode overrides below) */
-        * {
-            scrollbar-width: thin;
-            scrollbar-color: #30363d var(--bg-secondary);
-        }
-        *::-webkit-scrollbar { width: 8px; height: 8px; }
-        *::-webkit-scrollbar-track { background: var(--bg-secondary); }
-        *::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
-        *::-webkit-scrollbar-thumb:hover { background: #484f58; }
+:focus-visible {
+    outline: 2px solid var(--fn-focus);
+    outline-offset: 2px;
+}
 
-        body {
-            font-family: var(--font-sans);
-            background: var(--bg-primary);
-            color: var(--text-primary);
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            overflow-x: hidden;
-        }
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+    }
+}
 
-        /* Subtle atmospheric tint — single soft gradient at the top.
-           Removed: full-screen 50px grid overlay and the corner radial glows that
-           gave the panel its generated-dashboard feel. */
-        body::before {
-            content: '';
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: radial-gradient(ellipse at 50% 0%, rgba(58, 123, 203, 0.04) 0%, transparent 55%);
-            pointer-events: none;
-            z-index: 0;
-        }
+.main-content {
+    flex: 1;
+    padding: 16px 24px;
+    padding-bottom: 260px;
+    position: relative;
+    z-index: 1;
+}
 
-        .main-content {
-            flex: 1;
-            padding: 12px 24px;
-            padding-bottom: 260px;
-            position: relative;
-            z-index: 1;
-        }
-
-        .container {
-            max-width: 1400px;
-            margin: 0 auto;
-        }
-
+.container {
+    max-width: 1400px;
+    margin: 0 auto;
+}
