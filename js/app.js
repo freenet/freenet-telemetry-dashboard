@@ -217,14 +217,10 @@ function handleEventHover(event) {
 
 let replayDesired = false;
 let initialReplayHandled = false;
+let customReplayRange = false;
 
 function hasCustomReplayScope() {
-    if (state.selectedContract || state.selectedPeerId) return true;
-    if (state.replayRange && state.timeRange.start > 0) {
-        return state.replayRange.startNs !== state.timeRange.start
-            || state.replayRange.endNs !== state.timeRange.end;
-    }
-    return false;
+    return Boolean(state.selectedContract || state.selectedPeerId || customReplayRange);
 }
 
 function syncReplayButtonUI() {
@@ -264,6 +260,7 @@ function startFullReplay() {
     if (state.timeRange.start === 0) return;
     replayDesired = true;
     state.replayPaused = false;
+    customReplayRange = false;
     const range = { startNs: state.timeRange.start, endNs: state.timeRange.end };
     state.replayRange = range;
 
@@ -307,10 +304,12 @@ function handleReplayRange(range) {
     replayDesired = true;
     state.replayPaused = false;
     if (!range) {
+        customReplayRange = false;
         startFullReplay();
         return;
     }
     if (_cachedPeers.size === 0) return;
+    customReplayRange = true;
     state.replayRange = range;
     refreshReplay();
 }
@@ -457,6 +456,7 @@ setupTimeline({
     onReplayRange: handleReplayRange,
     onStopReplay: () => {
         replayDesired = false;
+        customReplayRange = false;
         stopReplay();
         state.replayPaused = false;
         syncReplayButtonUI();
@@ -488,6 +488,7 @@ connect({
             initialReplayHandled = true;
             if (prefersReducedMotion()) {
                 replayDesired = false;
+                customReplayRange = false;
                 if (state.timeRange.start > 0 && !state.replayRange) {
                     state.replayRange = { startNs: state.timeRange.start, endNs: state.timeRange.end };
                 }

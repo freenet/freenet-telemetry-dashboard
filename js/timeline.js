@@ -583,9 +583,9 @@ export function setupTimeline(callbacks) {
 
         state.replayRange = { startNs, endNs };
         suppressNextClick = true;
+        if (callbacks.onReplayRange) callbacks.onReplayRange({ startNs, endNs });
         lastCanvasKey = null;
         renderExponentialTimeline();
-        if (callbacks.onReplayRange) callbacks.onReplayRange({ startNs, endNs });
     });
 
     // --- Canvas click: select event, or reset replay to full range ---
