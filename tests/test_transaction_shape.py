@@ -111,6 +111,7 @@ class TestNoPhantomTransactionGrowth:
     @pytest.mark.parametrize("event_type", [
         "unsubscribed", "seeding_started", "seeding_stopped",
         "peer_startup", "peer_shutdown", "transfer_completed",
+        "transfer_completed_large",
     ])
     def test_untracked_events_do_not_create_transactions(self, srv, event_type):
         srv.track_transaction("tx-new", event_type, 100, "peer-a")

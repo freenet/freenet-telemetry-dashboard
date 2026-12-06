@@ -2378,8 +2378,12 @@ def process_record(record, store_history=True):
         op_stats["subscribe"]["timeouts"] += 1
         record_metric("subscribe_timeout", timestamp, peer_id=event_peer_id)
 
-    # Handle transfer_completed events for congestion control visualization
-    elif event_type == "transfer_completed":
+    # Handle transfer_completed events for congestion control visualization.
+    # freenet-core #6647 reports QUIC transfers of 256 KiB or more as
+    # `transfer_completed_large` (the collector samples `transfer_completed` at
+    # 5% of peers and keeps the large ones whole), with the same fields plus
+    # their detail, so the panel takes both and shows them as one kind.
+    elif event_type in ("transfer_completed", "transfer_completed_large"):
         peer_addr = body.get("peer_addr", "")
         peer_ip = peer_addr.split(":")[0] if peer_addr else ""
         if peer_ip and is_public_ip(peer_ip):
