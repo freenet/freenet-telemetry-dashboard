@@ -2382,24 +2382,30 @@ def process_record(record, store_history=True):
     # freenet-core #6647 reports QUIC transfers of 256 KiB or more as
     # `transfer_completed_large` (the collector samples `transfer_completed` at
     # 5% of peers and keeps the large ones whole), with the same fields plus
-    # their detail, so the panel takes both and shows them as one kind.
+    # their detail, so the panel takes both and shows them as one kind. A large
+    # transfer is reported at BOTH ends; only the sender's event is taken, so a
+    # transfer is not counted twice and the panel's window and RTT stay the
+    # sender's (the receiver's event leaves the window null).
     elif event_type in ("transfer_completed", "transfer_completed_large"):
-        peer_addr = body.get("peer_addr", "")
+        peer_addr = body.get("peer_addr") or ""
         peer_ip = peer_addr.split(":")[0] if peer_addr else ""
-        if peer_ip and is_public_ip(peer_ip):
+        is_large_receive = (
+            event_type == "transfer_completed_large" and body.get("direction") != "Send"
+        )
+        if peer_ip and is_public_ip(peer_ip) and not is_large_receive:
             transfer_event = {
                 "type": "transfer",
                 "event_type": "transfer_completed",
                 "timestamp": timestamp,
                 "peer_id": anonymize_ip(peer_ip),
-                "direction": body.get("direction", "Send"),
-                "bytes": body.get("bytes_transferred", 0),
-                "elapsed_ms": body.get("elapsed_ms", 0),
-                "throughput_bps": body.get("avg_throughput_bps", 0),
-                "cwnd": body.get("final_cwnd_bytes", 0),
-                "rtt_ms": body.get("final_srtt_ms", 0),
-                "slowdowns": body.get("slowdowns_triggered", 0),
-                "timeouts": body.get("total_timeouts", 0),
+                "direction": body.get("direction") or "Send",
+                "bytes": body.get("bytes_transferred") or 0,
+                "elapsed_ms": body.get("elapsed_ms") or 0,
+                "throughput_bps": body.get("avg_throughput_bps") or 0,
+                "cwnd": body.get("final_cwnd_bytes") or 0,
+                "rtt_ms": body.get("final_srtt_ms") or 0,
+                "slowdowns": body.get("slowdowns_triggered") or 0,
+                "timeouts": body.get("total_timeouts") or 0,
             }
             transfer_events.append(transfer_event)
             # Keep only last MAX_TRANSFER_EVENTS

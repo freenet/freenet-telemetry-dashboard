@@ -55,3 +55,50 @@ def test_a_private_peer_stays_out_of_the_panel(no_transfers):
         store_history=False,
     )
     assert srv.transfer_events == []
+
+
+def test_a_large_transfer_is_counted_once_from_its_sender(no_transfers):
+    """#6647 reports a large transfer at both ends; the panel takes the Send."""
+    srv = no_transfers
+    srv.process_record(
+        transfer_record("transfer_completed_large", "8.8.8.8:31337", direction="Send"),
+        store_history=False,
+    )
+    srv.process_record(
+        transfer_record(
+            "transfer_completed_large",
+            "8.8.4.4:31337",
+            direction="Receive",
+            final_cwnd_bytes=None,
+        ),
+        store_history=False,
+    )
+    (event,) = srv.transfer_events
+    assert event["direction"] == "Send"
+    assert event["peer_id"] == srv.anonymize_ip("8.8.8.8")
+
+
+def test_null_fields_read_as_zero(no_transfers):
+    """A key present with null (as #6647 sends the other direction's figures)
+    reads as 0, not None."""
+    srv = no_transfers
+    nulls = dict.fromkeys(
+        [
+            "bytes_transferred",
+            "elapsed_ms",
+            "avg_throughput_bps",
+            "final_cwnd_bytes",
+            "final_srtt_ms",
+            "slowdowns_triggered",
+            "total_timeouts",
+            "direction",
+        ]
+    )
+    srv.process_record(
+        transfer_record("transfer_completed", "8.8.8.8:31337", **nulls),
+        store_history=False,
+    )
+    (event,) = srv.transfer_events
+    for key in ["bytes", "elapsed_ms", "throughput_bps", "cwnd", "rtt_ms", "slowdowns", "timeouts"]:
+        assert event[key] == 0, key
+    assert event["direction"] == "Send"
