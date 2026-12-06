@@ -98,7 +98,8 @@ def js_classify(event_type):
     "update_request", "update_success", "update_failure",
     "update_broadcast_received", "update_broadcast_applied", "broadcast_emitted",
     "connect_connected", "connect_rejected", "connect_request_sent", "disconnect",
-    "seeding_started", "peer_startup", "transfer_completed", "hosting_started",
+    "seeding_started", "peer_startup", "transfer_completed",
+    "transfer_completed_large", "hosting_started",
 ])
 def test_classification_agrees_for_every_event_the_dashboard_sees(event_type):
     """Compare BOTH op and role.
