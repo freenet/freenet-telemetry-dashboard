@@ -285,7 +285,7 @@ export function updateURL() {
     if (state.selectedTxId) {
         params.set('tx', state.selectedTxId.substring(0, 12));
     }
-    if (state.rightPanelTab && state.rightPanelTab !== 'contracts') {
+    if (state.rightPanelTab && state.rightPanelTab !== 'checks') {
         params.set('tab', state.rightPanelTab);
     }
     const queryString = params.toString();
@@ -326,7 +326,7 @@ export function loadFromURL(updateView) {
     // restoring only 'performance' silently dropped every other one: a
     // shared link to Versions, OS, Resources or Checks landed back on Contracts.
     const tabParam = params.get('tab');
-    if (['performance', 'versions', 'os', 'resources', 'checks'].includes(tabParam)) {
+    if (['contracts', 'performance', 'versions', 'os', 'resources', 'checks'].includes(tabParam)) {
         state.rightPanelTab = tabParam;
         // Defer tab switch to after DOM is ready
         setTimeout(() => {

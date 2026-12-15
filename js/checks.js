@@ -13,6 +13,7 @@ import { state } from './state.js';
 // Wording stays scenario-neutral on purpose: which failures a check treats as
 // non-critical is the check's own policy, and naming one check's dimensions
 // here would make the legend wrong for every other one.
+import { MIN_SAMPLES } from './optin.js';
 const VERDICTS = {
     pass: { label: 'pass', cls: 'ok', help: 'every operation succeeded' },
     degraded: { label: 'degraded', cls: 'warn', help: 'only failures the check treats as non-critical' },
@@ -174,7 +175,9 @@ function renderMatrix(runs, ops) {
                         <span>${esc(dimensionLabel(row.dim, row.secs))}</span>
                     </div>
                     <div class="checks-cells">${cells}</div>
-                    <div class="checks-mrate ${cls}">${rate.toFixed(0)}%</div>
+                    <div class="checks-mrate ${cls}" title="${done.filter(Boolean).length} of ${done.length} runs">${done.length < MIN_SAMPLES
+                        ? `${done.filter(Boolean).length}/${done.length}`
+                        : `${rate.toFixed(0)}% <small>n=${done.length}</small>`}</div>
                     <div class="checks-mmed">${med == null ? '' : Math.round(med) + ' ms'}</div>
                 </div>`;
             }).join('');

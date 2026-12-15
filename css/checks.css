@@ -120,7 +120,7 @@
     text-align: right;
 }
 .checks-op { color: var(--fn-accent); }
-.checks-mrate { width: 42px; flex: 0 0 auto; text-align: right; font-variant-numeric: tabular-nums; }
+.checks-mrate { width: 78px; flex: 0 0 auto; text-align: right; font-variant-numeric: tabular-nums; }
 .checks-mrate.ok { color: var(--fn-success); }
 .checks-mrate.warn { color: var(--fn-warning); }
 .checks-mrate.bad { color: var(--fn-danger); }

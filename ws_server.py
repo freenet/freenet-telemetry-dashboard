@@ -19,6 +19,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
+from opt_in import FlipDate, GatewayJoins
 from telemetry_db import TelemetryDB
 from collections import deque
 
@@ -1082,6 +1083,10 @@ def get_cached_contract_durability_summary():
     _durability_cache["db"] = db
     _durability_cache["value"] = summary
     return summary
+
+
+flip_date = FlipDate()
+gateway_joins = GatewayJoins()
 
 
 def record_version(version_str, timestamp_ns):
@@ -2197,6 +2202,12 @@ def process_record(record, store_history=True):
     if not event_type:
         return None
 
+    # Joins through our gateways by version. Handled before peer parsing: it
+    # changes no live state and is sent to clients only in the initial snapshot.
+    if event_type == "join_versions":
+        gateway_joins.observe(db, attrs.get("peer_id", ""), body, timestamp)
+        return None
+
     # Synthetic network checks (freenet-core #4665). Handled before any peer
     # parsing: these report from a client, so they have no peer IP and the
     # `if not display_ip` guard below would drop them. They also skip
@@ -2654,6 +2665,7 @@ def process_record(record, store_history=True):
                 "graceful": None,
             }
             record_version(version_str, timestamp)
+            flip_date.observe(db, version_str, peer_id, timestamp)
     elif event_type == "peer_shutdown":
         # Track peer shutdown
         peer_id = canonical_peer_id(attrs.get("peer_id", ""))
@@ -3347,6 +3359,8 @@ def get_network_state():
         "propagation": get_propagation_data(),  # State propagation timelines
         "metrics_timeseries": get_metrics_timeseries(),
         "version_rollout": get_version_rollout(),
+        "opt_in_since_ns": flip_date.ns,
+        "gateway_joins": gateway_joins.summary(),
         "checks": db.get_check_state(),  # synthetic network checks (#4665)
     }
 
@@ -3954,6 +3968,12 @@ async def load_initial_state():
             print(f"Restored {restored_ev} hosting eviction baselines from DB snapshot", flush=True)
     except Exception as e:
         print(f"Failed to restore hosting_evictions: {e}", flush=True)
+
+    try:
+        flip_date.load(db)
+        gateway_joins.load(db)
+    except Exception as e:
+        print(f"Failed to restore opt-in state: {e}", flush=True)
 
     if not TELEMETRY_LOG.exists():
         return

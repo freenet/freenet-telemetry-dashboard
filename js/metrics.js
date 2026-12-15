@@ -4,6 +4,7 @@
  */
 
 import { state } from './state.js';
+import { flipMarker, MIN_SAMPLES } from './optin.js';
 import { getThemePalette, withAlpha, emptyStateIcon } from './utils.js';
 
 let chart = null;
@@ -112,15 +113,17 @@ function rateClass(rate) {
  */
 function renderGetSummary(series) {
     const t = recentGetTotals(series);
-    const routedRate = pct(t.routedOk, t.routed);
+    // No rate from a handful of GETs.
+    const enough = t.routed >= MIN_SAMPLES;
+    const routedRate = enough ? pct(t.routedOk, t.routed) : null;
     const el = document.createElement('div');
     el.className = 'get-health';
 
     const nfShare = pct(t.routedNf, t.routed);
     const toShare = pct(t.routedTimeout, t.routed);
-    const breakdown = t.routed
+    const breakdown = enough
         ? `not found ${nfShare}% &middot; timed out ${toShare}%`
-        : 'nothing routed in this window';
+        : t.routed ? 'too few to give a rate' : 'nothing routed in this window';
 
     // The denominator is spelled out in the label and restated under the
     // number. The old metric was arithmetically correct and still misleading,
@@ -178,14 +181,14 @@ function renderDurabilitySummary(hostingEvictions, contractDurability) {
 
     el.innerHTML = `
         <div class="get-health-main">
-            <div class="get-health-label">Idle-TTL evictions<span class="get-health-window">${windowLabel}</span></div>
+            <div class="get-health-label">Idle-TTL evictions on reporting nodes<span class="get-health-window">${windowLabel}</span></div>
             <div class="get-health-rate">${NUM.format(idle24h)}</div>
-            <div class="get-health-sub">${NUM.format(idleLifetime)} lifetime across ${NUM.format(reportingPeers)} reporting peers &middot; budget ${NUM.format(budget24h)} &middot; mem ${NUM.format(resident24h)} &middot; cost ${NUM.format(cost24h)}</div>
+            <div class="get-health-sub">${NUM.format(idleLifetime)} lifetime across ${NUM.format(reportingPeers)} reporting nodes &middot; budget ${NUM.format(budget24h)} &middot; mem ${NUM.format(resident24h)} &middot; cost ${NUM.format(cost24h)}</div>
         </div>
         <div class="get-health-aside">
-            <div class="get-health-aside-head">Previously-found now missing (${windowDays}d)</div>
+            <div class="get-health-aside-head">Found earlier, not found since (${windowDays}d)</div>
             <div class="get-health-aside-row${missingNow > 0 ? ' warnrow' : ''}">
-                <span class="label">Missing after prior OK <em>of ${NUM.format(tracked)} tracked</em></span>
+                <span class="label">Contracts <em>of ${NUM.format(tracked)} that reporting nodes found</em></span>
                 <span class="val">${NUM.format(missingNow)}</span>
             </div>
             <div class="get-health-aside-row">
@@ -207,7 +210,8 @@ function getHealthFootnote() {
         'produced a ~95% reading while routed GETs were at 8.5%. ' +
         'Sub-op GETs are internal repair/renewal traffic, not client requests. ' +
         'PUT and UPDATE are per-hop counts, not client-visible outcomes &mdash; ' +
-        'treat them as volume, not success.';
+        'treat them as volume, not success. ' +
+        'A contract can look missing only because the nodes that hold it do not share data.';
     return el;
 }
 
@@ -272,6 +276,7 @@ export function initMetricsChart(container) {
 
     chart = new Chart(chartCanvas, {
         type: 'line',
+        plugins: [flipMarker],
         data: {
             labels: labels,
             datasets: [
