@@ -68,11 +68,11 @@ export const flipMarker = {
         const labels = chart.data.labels;
         if (!since || !labels?.length) return;
         const ms = since / 1e6;
+        // Outside the window: nothing to mark.
+        if (ms < labels[0].getTime() || ms > labels[labels.length - 1].getTime()) return;
         const i = labels.findIndex(d => d.getTime() >= ms);
-        // Before the window, or after it: nothing to mark.
-        if (i < 0 || (i === 0 && labels[0].getTime() > ms + 24 * 3600 * 1000)) return;
         const scale = chart.scales.x;
-        const x = scale.getPixelForValue(scale.type === 'category' ? i : labels[i].getTime());
+        const x = scale.getPixelForValue(scale.type === 'category' ? i : ms);
         const { top, bottom, right } = chart.chartArea;
         const ctx = chart.ctx;
         const color = getComputedStyle(document.documentElement).getPropertyValue('--fn-warning').trim() || '#b8860b';

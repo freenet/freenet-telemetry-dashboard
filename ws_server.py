@@ -19,7 +19,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
-from opt_in import FlipDate, GatewayJoins
+from opt_in import GatewayJoins, opt_in_since_ns, resolve_gateways
 from telemetry_db import TelemetryDB
 from collections import deque
 
@@ -1085,7 +1085,6 @@ def get_cached_contract_durability_summary():
     return summary
 
 
-flip_date = FlipDate()
 gateway_joins = GatewayJoins()
 
 
@@ -2665,7 +2664,6 @@ def process_record(record, store_history=True):
                 "graceful": None,
             }
             record_version(version_str, timestamp)
-            flip_date.observe(db, version_str, peer_id, timestamp)
     elif event_type == "peer_shutdown":
         # Track peer shutdown
         peer_id = canonical_peer_id(attrs.get("peer_id", ""))
@@ -3359,7 +3357,7 @@ def get_network_state():
         "propagation": get_propagation_data(),  # State propagation timelines
         "metrics_timeseries": get_metrics_timeseries(),
         "version_rollout": get_version_rollout(),
-        "opt_in_since_ns": flip_date.ns,
+        "opt_in_since_ns": opt_in_since_ns(),
         "gateway_joins": gateway_joins.summary(),
         "checks": db.get_check_state(),  # synthetic network checks (#4665)
     }
@@ -3970,7 +3968,7 @@ async def load_initial_state():
         print(f"Failed to restore hosting_evictions: {e}", flush=True)
 
     try:
-        flip_date.load(db)
+        resolve_gateways()
         gateway_joins.load(db)
     except Exception as e:
         print(f"Failed to restore opt-in state: {e}", flush=True)

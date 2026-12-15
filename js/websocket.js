@@ -176,6 +176,12 @@ function handleMessage(data, callbacks) {
             console.log('Op stats loaded');
         }
 
+        // Set before the charts draw, so the date marker is there.
+        state.optInSinceNs = data.opt_in_since_ns || null;
+        state.gatewayJoins = data.gateway_joins || null;
+        renderNotice();
+        renderGatewayJoins();
+
         // Store metrics time series
         if (data.metrics_timeseries) {
             state.metricsTimeseries = data.metrics_timeseries;
@@ -183,12 +189,6 @@ function handleMessage(data, callbacks) {
                 data.metrics_timeseries.versions?.length, 'version markers');
             if (callbacks.onMetricsData) callbacks.onMetricsData();
         }
-
-        // Set before the charts draw, so the date marker is there.
-        state.optInSinceNs = data.opt_in_since_ns || null;
-        state.gatewayJoins = data.gateway_joins || null;
-        renderNotice();
-        renderGatewayJoins();
 
         // Store version rollout data
         if (data.version_rollout) {

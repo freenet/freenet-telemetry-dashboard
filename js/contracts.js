@@ -253,7 +253,7 @@ export function renderContractsList() {
 
         if (seedingPeers > 0) {
             const tooltip = seedingPeers === 1
-                ? 'Peer hosting original contract data'
+                ? 'Reporting node hosting original contract data'
                 : `${seedingPeers} reporting nodes hosting original contract data`;
             statsRow2.push(`<span class="contract-stat" title="${tooltip}"><span class="contract-stat-icon seeding">&#9679;</span> ${seedingPeers} seeder${seedingPeers > 1 ? 's' : ''}</span>`);
         }
