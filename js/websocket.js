@@ -4,6 +4,7 @@
  */
 
 import { state } from './state.js';
+import { renderNotice, renderGatewayJoins } from './optin.js';
 import { addTransferEvents, addTransferEvent } from './transfers.js';
 import { setPeerResources, updatePeerResource } from './resources.js';
 import { setChecks, applyCheckEvent } from './checks.js';
@@ -174,6 +175,12 @@ function handleMessage(data, callbacks) {
             updateOpStats();
             console.log('Op stats loaded');
         }
+
+        // Set before the charts draw, so the date marker is there.
+        state.optInSinceNs = data.opt_in_since_ns || null;
+        state.gatewayJoins = data.gateway_joins || null;
+        renderNotice();
+        renderGatewayJoins();
 
         // Store metrics time series
         if (data.metrics_timeseries) {

@@ -458,3 +458,25 @@
         white-space: normal;
     }
 }
+
+/* Opt-in sharing: the page shows a sample, and says so. */
+#sample-notice {
+    font-family: var(--fn-font-sans);
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: var(--fn-text);
+    border-left: 3px solid var(--fn-warning);
+    padding: 4px 10px;
+    margin-bottom: 12px;
+}
+.sample-note {
+    font-family: var(--fn-font-sans);
+    font-size: 0.74rem;
+    line-height: 1.45;
+    color: var(--fn-muted);
+    padding: 4px 6px 8px;
+}
+#gateway-joins { flex: 0 1 auto; max-height: 45%; overflow-y: auto; }
+.joins-title { font-family: var(--fn-font-sans); font-size: 0.85rem; padding: 10px 6px 0; }
+.joins-table { border-collapse: collapse; margin: 0 6px; font-size: 0.76rem; font-variant-numeric: tabular-nums; }
+.joins-table th, .joins-table td { text-align: left; padding: 2px 18px 2px 0; }

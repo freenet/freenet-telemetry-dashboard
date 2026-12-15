@@ -136,6 +136,7 @@ def test_theme_modules_import_safely_in_node():
     script = """
 for (const mod of [
     './js/utils.js',
+    './js/optin.js',
     './js/os.js',
     './js/resources.js',
     './js/timeline.js',

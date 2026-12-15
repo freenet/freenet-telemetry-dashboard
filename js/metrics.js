@@ -4,6 +4,7 @@
  */
 
 import { state } from './state.js';
+import { flipMarker, MIN_SAMPLES } from './optin.js';
 import { getThemePalette, withAlpha, emptyStateIcon } from './utils.js';
 
 let chart = null;
@@ -30,7 +31,7 @@ function getColors() {
 
 /**
  * Exponential moving average.
- * Handles nulls (gaps) gracefully — resets the EMA after a gap.
+ * Handles nulls (gaps) gracefully, resets the EMA after a gap.
  * @param {Array<number|null>} data - raw values
  * @param {number} alpha - smoothing factor (0..1). Higher = less smoothing.
  * @returns {Array<number|null>} smoothed values
@@ -61,7 +62,7 @@ const NUM = new Intl.NumberFormat();
  *
  * The summary above the chart answers "is the network serving requests right
  * now", so it aggregates recent raw counts rather than averaging the per-bucket
- * rates — averaging rates would weight a quiet bucket the same as a busy one.
+ * rates, averaging rates would weight a quiet bucket the same as a busy one.
  */
 function recentGetTotals(series, hours = 24) {
     const cutoff = series.length
@@ -77,7 +78,7 @@ function recentGetTotals(series, hours = 24) {
         // Sum the server's exact success count. Do NOT reconstruct it from
         // get_routed_rate: that is null in any bucket below the minimum sample
         // count, so the successes vanished while the volume stayed, understating
-        // the headline (a true 100% reported as 87%) — worst exactly during the
+        // the headline (a true 100% reported as 87%), worst exactly during the
         // low-traffic periods this metric exists to catch.
         t.routedOk += p.get_routed_ok_n || 0;
         t.routedNf += p.get_routed_nf_n || 0;
@@ -112,15 +113,17 @@ function rateClass(rate) {
  */
 function renderGetSummary(series) {
     const t = recentGetTotals(series);
-    const routedRate = pct(t.routedOk, t.routed);
+    // No rate from a handful of GETs.
+    const enough = t.routed >= MIN_SAMPLES;
+    const routedRate = enough ? pct(t.routedOk, t.routed) : null;
     const el = document.createElement('div');
     el.className = 'get-health';
 
     const nfShare = pct(t.routedNf, t.routed);
     const toShare = pct(t.routedTimeout, t.routed);
-    const breakdown = t.routed
+    const breakdown = enough
         ? `not found ${nfShare}% &middot; timed out ${toShare}%`
-        : 'nothing routed in this window';
+        : t.routed ? 'too few to give a rate' : 'nothing routed in this window';
 
     // The denominator is spelled out in the label and restated under the
     // number. The old metric was arithmetically correct and still misleading,
@@ -130,9 +133,9 @@ function renderGetSummary(series) {
     // makes that class of error hard to repeat.
     el.innerHTML = `
         <div class="get-health-main">
-            <div class="get-health-label">GET success &mdash; network-routed only<span class="get-health-window">last 24h</span></div>
+            <div class="get-health-label">GET success, network-routed only<span class="get-health-window">last 24h</span></div>
             <div class="get-health-rate ${rateClass(routedRate)}">${
-                routedRate == null ? '&mdash;' : routedRate + '%'
+                routedRate == null ? 'n/a' : routedRate + '%'
             }</div>
             <div class="get-health-sub">of ${NUM.format(t.routed)} GETs that contacted a peer &middot; ${breakdown}</div>
         </div>
@@ -178,14 +181,14 @@ function renderDurabilitySummary(hostingEvictions, contractDurability) {
 
     el.innerHTML = `
         <div class="get-health-main">
-            <div class="get-health-label">Idle-TTL evictions<span class="get-health-window">${windowLabel}</span></div>
+            <div class="get-health-label">Idle-TTL evictions on reporting nodes<span class="get-health-window">${windowLabel}</span></div>
             <div class="get-health-rate">${NUM.format(idle24h)}</div>
-            <div class="get-health-sub">${NUM.format(idleLifetime)} lifetime across ${NUM.format(reportingPeers)} reporting peers &middot; budget ${NUM.format(budget24h)} &middot; mem ${NUM.format(resident24h)} &middot; cost ${NUM.format(cost24h)}</div>
+            <div class="get-health-sub">${NUM.format(idleLifetime)} lifetime across ${NUM.format(reportingPeers)} reporting nodes &middot; budget ${NUM.format(budget24h)} &middot; mem ${NUM.format(resident24h)} &middot; cost ${NUM.format(cost24h)}</div>
         </div>
         <div class="get-health-aside">
-            <div class="get-health-aside-head">Previously-found now missing (${windowDays}d)</div>
+            <div class="get-health-aside-head">Found earlier, not found since (${windowDays}d)</div>
             <div class="get-health-aside-row${missingNow > 0 ? ' warnrow' : ''}">
-                <span class="label">Missing after prior OK <em>of ${NUM.format(tracked)} tracked</em></span>
+                <span class="label">Contracts <em>of ${NUM.format(tracked)} that reporting nodes found</em></span>
                 <span class="val">${NUM.format(missingNow)}</span>
             </div>
             <div class="get-health-aside-row">
@@ -200,14 +203,15 @@ function getHealthFootnote() {
     const el = document.createElement('div');
     el.className = 'get-health-note';
     el.innerHTML =
-        'GET success counts only <strong>routed</strong> GETs &mdash; those that actually ' +
+        'GET success counts only <strong>routed</strong> GETs: those that actually ' +
         'sent a request to another peer (<code>attempts &ge; 1</code>). ' +
         'Local cache hits (<code>attempts = 0</code>) are excluded: they never reach the ' +
         'network, always succeed, and were ~95% of client GETs, so including them ' +
         'produced a ~95% reading while routed GETs were at 8.5%. ' +
         'Sub-op GETs are internal repair/renewal traffic, not client requests. ' +
-        'PUT and UPDATE are per-hop counts, not client-visible outcomes &mdash; ' +
-        'treat them as volume, not success.';
+        'PUT and UPDATE are per-hop counts, not client-visible outcomes, so ' +
+        'treat them as volume, not success. ' +
+        'A contract can look missing only because the nodes that hold it do not share data.';
     return el;
 }
 
@@ -246,14 +250,14 @@ export function initMetricsChart(container) {
     // routed, measured from get_terminal. Two defects had to be removed to get
     // here: deriving it from the per-hop get_success / get_not_found counts
     // understated it by ~600x (issue #15), and blending in attempts===0 local
-    // store hits — which cannot fail and were 95% of the denominator — held it
+    // store hits, which cannot fail and were 95% of the denominator, held it
     // near 95% while routed GETs were succeeding 8.5% of the time.
     const rawGet = series.map(p => p.get_routed_rate);
     const rawGetSub = series.map(p => p.get_sub_rate);
     // PUT and UPDATE are per-HOP event VOLUME, on their own right-hand axis.
     // They used to be plotted as "success %", which was not merely imprecise
     // but inverted: UPDATE read 0.0-0.1% while updates propagated fine, and
-    // PUT computed up to 148.6% — drawn against a hardcoded max of 100, so it
+    // PUT computed up to 148.6%, drawn against a hardcoded max of 100, so it
     // rendered pinned flat at the top and looked like perfect health. There is
     // no honest rate to draw until the core emits a client-facing terminal for
     // these ops (freenet-core#5250), so they ship as volume.
@@ -266,12 +270,13 @@ export function initMetricsChart(container) {
     const smoothPut = ema(rawPut);
     const smoothUpd = ema(rawUpd);
 
-    // Version annotations removed — were adding visual clutter
+    // Version annotations removed, were adding visual clutter
 
     const C = getColors();
 
     chart = new Chart(chartCanvas, {
         type: 'line',
+        plugins: [flipMarker],
         data: {
             labels: labels,
             datasets: [
@@ -393,16 +398,16 @@ export function initMetricsChart(container) {
                             const lbl = item.dataset.label;
                             let raw, count;
                             // PUT/UPDATE are volume, so they report a count and
-                            // never a percentage — returning early keeps them out
+                            // never a percentage, returning early keeps them out
                             // of the "%" formatting below entirely.
                             if (lbl === 'PUT hops') {
                                 return ` PUT: ${NUM.format(s.put_hops_n || 0)} put_request, `
-                                     + `${NUM.format(s.put_hops_ok || 0)} put_success — separate per-hop`
+                                     + `${NUM.format(s.put_hops_ok || 0)} put_success, separate per-hop`
                                      + ` counters, not a numerator over a denominator`;
                             }
                             if (lbl === 'UPDATE hops') {
                                 return ` UPDATE: ${NUM.format(s.upd_hops_n || 0)} update_request, `
-                                     + `${NUM.format(s.upd_hops_ok || 0)} update_success — separate per-hop`
+                                     + `${NUM.format(s.upd_hops_ok || 0)} update_success, separate per-hop`
                                      + ` counters, not a numerator over a denominator`;
                             }
                             if (lbl === 'GET (routed)') { raw = rawGet[idx]; count = s.get_routed_n; }
@@ -419,7 +424,7 @@ export function initMetricsChart(container) {
                                 ` ${s.get_local_n || 0} local cache hits (not routed)`,
                             ];
                             if (s.get_unknown_n) {
-                                extra.push(` ${s.get_unknown_n} unclassified — rate is undercounting`);
+                                extra.push(` ${s.get_unknown_n} unclassified, rate is undercounting`);
                             }
                             return [line, ...extra];
                         }
@@ -512,7 +517,7 @@ export function updateMetricsChart() {
     const rawUpd = series.map(p => p.upd_hops_n);
 
     // The summary above the chart is a 24h aggregate, so it has to be rebuilt
-    // on refresh too — a stale headline is the failure mode this panel is
+    // on refresh too, a stale headline is the failure mode this panel is
     // supposed to have stopped having.
     const scope = chartCanvas?.closest('.metrics-chart-container') || document;
     const summary = scope.querySelector('.get-health:not(.durability-health)');

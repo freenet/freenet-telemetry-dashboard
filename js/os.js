@@ -7,6 +7,7 @@
  * no correlated startup report are left out of the counts.
  */
 
+import { MIN_SAMPLES } from './optin.js';
 import { state } from './state.js';
 import { emptyStateIcon } from './utils.js';
 
@@ -213,9 +214,9 @@ function render() {
         return;
     }
 
-    let html = `<div class="os-summary">${data.reported} peer${data.reported === 1 ? '' : 's'} reported an OS</div>`;
+    let html = `<div class="os-summary">${data.reported} reporting node${data.reported === 1 ? '' : 's'} told us their OS</div>`;
     if (data.ring > 0) {
-        html += `<div class="os-note">From startup reports in this snapshot. ${data.ring} peers are on the ring; a peer with no correlated startup report is not counted.</div>`;
+        html += `<div class="os-note">From startup reports in this snapshot. ${data.ring} reporting nodes are on the ring; a node with no correlated startup report is not counted.</div>`;
     }
 
     html += `<div class="os-families">`;
@@ -228,7 +229,7 @@ function render() {
                     <span class="os-swatch" style="background:${color}"></span>
                     <span class="os-family-name">${escapeHtml(family.label)}</span>
                     <span class="os-family-count">${family.count}</span>
-                    <span class="os-family-pct">${percent(family.count, data.reported)}</span>
+                    <span class="os-family-pct">${data.reported >= MIN_SAMPLES ? percent(family.count, data.reported) : ''}</span>
                 </div>
                 <div class="os-bar" role="img" aria-label="${escapeHtml(family.label)} ${family.count}">
                     <div class="os-bar-fill" style="width:${width}%;background:${color}"></div>
@@ -248,7 +249,7 @@ function render() {
                     <span class="os-arch-name">${escapeHtml(name)}</span>
                     <span class="os-release-track"><span class="os-release-fill os-arch-fill" style="width:${width}%"></span></span>
                     <span class="os-release-count">${count}</span>
-                    <span class="os-family-pct">${percent(count, archTotal)}</span>
+                    <span class="os-family-pct">${archTotal >= MIN_SAMPLES ? percent(count, archTotal) : ''}</span>
                 </div>`;
         }
         html += `</div>`;

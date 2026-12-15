@@ -149,14 +149,14 @@ function _updateViewImpl() {
             if (treeStats.nodeCount === 0) {
                 topoSubtitle.textContent = 'No subscription tree data for this contract.';
             } else if (treeStats.isFlat) {
-                topoSubtitle.textContent = `${treeStats.nodeCount} peers with state (no tree structure available)`;
+                topoSubtitle.textContent = `${treeStats.nodeCount} reporting nodes with state (no tree structure available)`;
             } else {
                 let parts = [`${treeStats.nodeCount} nodes`, `depth ${treeStats.depth}`];
                 if (treeStats.segments > 1) parts.push(`${treeStats.segments} segments (disconnected)`);
                 topoSubtitle.textContent = parts.join(' \u00b7 ');
             }
         } else {
-            topoSubtitle.textContent = 'Peers arranged by their network location (0.0-1.0). Click a peer to filter events.';
+            topoSubtitle.textContent = 'Reporting nodes arranged by their network location (0.0-1.0). Click one to filter events.';
         }
     }
 
@@ -654,6 +654,11 @@ if (typeof window !== 'undefined') {
     window.addEventListener('themechange', () => {
         updateView();
     });
+}
+
+// Checks is the panel open by default; a ?tab= in the URL replaces it.
+if (state.rightPanelTab === 'checks') {
+    initChecksPanel(document.getElementById('checks-container'));
 }
 
 console.log('Freenet Dashboard initialized (modular)');

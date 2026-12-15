@@ -4,6 +4,7 @@
  */
 
 import { state } from './state.js';
+import { flipMarker } from './optin.js';
 import { isLightMode, getThemePalette, withAlpha, emptyStateIcon } from './utils.js';
 
 let chart = null;
@@ -170,6 +171,7 @@ export function initVersionsChart(container) {
 
     chart = new Chart(chartCanvas, {
         type: 'line',
+        plugins: [flipMarker],
         data: { labels, datasets },
         options: {
             responsive: true,
@@ -218,7 +220,7 @@ export function initVersionsChart(container) {
                         },
                         label: function(item) {
                             const count = item.parsed.y;
-                            return ` ${item.dataset.label}: ${count} peer${count !== 1 ? 's' : ''}`;
+                            return ` ${item.dataset.label}: ${count} reporting node${count !== 1 ? 's' : ''}`;
                         }
                     }
                 },
@@ -244,7 +246,7 @@ export function initVersionsChart(container) {
                     min: 0,
                     title: {
                         display: true,
-                        text: 'peers',
+                        text: 'reporting nodes',
                         color: CC.textMuted,
                         font: { size: 9, family: "'IBM Plex Mono', monospace" },
                     },

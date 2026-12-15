@@ -17,6 +17,7 @@ def srv(tmp_path):
     import ws_server
     from telemetry_db import TelemetryDB
 
+    ws_server.gateway_joins.hours.clear()
     ws_server.transactions.clear()
     ws_server.transaction_order.clear()
     ws_server.metrics_buckets.clear()

@@ -206,7 +206,7 @@ export function renderContractsList() {
             const timeAgo = formatRelativeTime(prop.first_seen);
             const txInfo = prop.tx_id ? `Tx: ${prop.tx_id.substring(0, 12)}...` : `State: ${prop.hash.substring(0, 16)}`;
             sparklineHtml = `
-                <div class="propagation-sparkline-container" title="${txInfo}&#10;Changed: ${timeAgo}&#10;Spread to ${prop.peer_count} peers in ${propagationStr}">
+                <div class="propagation-sparkline-container" title="${txInfo}&#10;Changed: ${timeAgo}&#10;Reached ${prop.peer_count} reporting nodes in ${propagationStr}">
                     <span class="propagation-sparkline">${sparkline}</span>
                     <span class="propagation-stats">${propagationStr}</span>
                 </div>
@@ -219,10 +219,10 @@ export function renderContractsList() {
         const subscriberCount = subscribers.length;
         if (peerCount > 0 || subscriberCount > 0) {
             if (peerCount > 0 && subscriberCount > 0 && peerCount !== subscriberCount) {
-                statsRow1.push(`<span class="peer-count" title="${peerCount} peers have reported state, ${subscriberCount} total subscribers">${peerCount}/${subscriberCount} peers</span>`);
+                statsRow1.push(`<span class="peer-count" title="${peerCount} reporting nodes have sent state, ${subscriberCount} subscribers seen">${peerCount}/${subscriberCount} nodes</span>`);
             } else {
                 const displayCount = peerCount || subscriberCount;
-                statsRow1.push(`<span class="peer-count" title="${displayCount} peers have this contract">${displayCount} peers</span>`);
+                statsRow1.push(`<span class="peer-count" title="${displayCount} reporting nodes have this contract">${displayCount} nodes</span>`);
             }
         }
 
@@ -233,9 +233,9 @@ export function renderContractsList() {
                     return `<span class="state-swatch" style="background:${color.fill}" title="${hash.substring(0,8)}"></span>`;
                 }).join('');
                 const extra = uniqueHashes.size > 6 ? `+${uniqueHashes.size - 6}` : '';
-                statsRow1.push(`<span class="sync-indicator diverged" title="Peers have different states - may indicate sync issue">&#9888; ${uniqueHashes.size} states ${swatches}${extra}</span>`);
+                statsRow1.push(`<span class="sync-indicator diverged" title="Reporting nodes have different states, which may mean a sync problem">&#9888; ${uniqueHashes.size} states ${swatches}${extra}</span>`);
             } else {
-                statsRow1.push(`<span class="sync-indicator synced" title="All peers have the same state">&#10003; Synced</span>`);
+                statsRow1.push(`<span class="sync-indicator synced" title="All reporting nodes have the same state">&#10003; Synced</span>`);
             }
             if (latestHash) {
                 const shortHash = latestHash.substring(0, 6);
@@ -247,14 +247,14 @@ export function renderContractsList() {
         const totalSubscribed = peerStates.length;
 
         if (totalSubscribed > 0) {
-            const subTooltip = `${totalSubscribed} peer${totalSubscribed > 1 ? 's' : ''} subscribed to this contract`;
+            const subTooltip = `${totalSubscribed} reporting node${totalSubscribed > 1 ? 's' : ''} subscribed to this contract`;
             statsRow2.push(`<span class="contract-stat" title="${subTooltip}"><span class="contract-stat-icon subscribe">&#9733;</span> ${totalSubscribed} subscribed</span>`);
         }
 
         if (seedingPeers > 0) {
             const tooltip = seedingPeers === 1
-                ? 'Peer hosting original contract data'
-                : `${seedingPeers} peers hosting original contract data`;
+                ? 'Reporting node hosting original contract data'
+                : `${seedingPeers} reporting nodes hosting original contract data`;
             statsRow2.push(`<span class="contract-stat" title="${tooltip}"><span class="contract-stat-icon seeding">&#9679;</span> ${seedingPeers} seeder${seedingPeers > 1 ? 's' : ''}</span>`);
         }
 

@@ -40,7 +40,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Byte-compile the Python entry points
-        run: python -m py_compile ws_server.py telemetry_db.py backfill_db.py create_indexes.py
+        run: python -m py_compile opt_in.py ws_server.py telemetry_db.py backfill_db.py create_indexes.py
       - uses: actions/setup-node@v4
         with:
           node-version: '20'

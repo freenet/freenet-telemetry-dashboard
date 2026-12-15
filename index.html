@@ -62,25 +62,26 @@
             window.dispatchEvent(new Event('themechange'));
         }
     </script>
-    <link rel="stylesheet" href="css/styles.css?v=20261204c">
+    <link rel="stylesheet" href="css/styles.css?v=20261214a">
     <script type="importmap">
     {
         "imports": {
-            "./js/app.js": "./js/app.js?v=20261204c",
-            "./js/checks.js": "./js/checks.js?v=20261204c",
-            "./js/contract-tree.js": "./js/contract-tree.js?v=20261204c",
-            "./js/contracts.js": "./js/contracts.js?v=20261204c",
-            "./js/events.js": "./js/events.js?v=20261204c",
-            "./js/metrics.js": "./js/metrics.js?v=20261204c",
-            "./js/os.js": "./js/os.js?v=20261204c",
-            "./js/resources.js": "./js/resources.js?v=20261204c",
-            "./js/state.js": "./js/state.js?v=20261204c",
-            "./js/timeline.js": "./js/timeline.js?v=20261204c",
-            "./js/topology.js": "./js/topology.js?v=20261204c",
-            "./js/transfers.js": "./js/transfers.js?v=20261204c",
-            "./js/utils.js": "./js/utils.js?v=20261204c",
-            "./js/versions.js": "./js/versions.js?v=20261204c",
-            "./js/websocket.js": "./js/websocket.js?v=20261204c"
+            "./js/app.js": "./js/app.js?v=20261214a",
+            "./js/checks.js": "./js/checks.js?v=20261214a",
+            "./js/contract-tree.js": "./js/contract-tree.js?v=20261214a",
+            "./js/contracts.js": "./js/contracts.js?v=20261214a",
+            "./js/events.js": "./js/events.js?v=20261214a",
+            "./js/metrics.js": "./js/metrics.js?v=20261214a",
+            "./js/optin.js": "./js/optin.js?v=20261214a",
+            "./js/os.js": "./js/os.js?v=20261214a",
+            "./js/resources.js": "./js/resources.js?v=20261214a",
+            "./js/state.js": "./js/state.js?v=20261214a",
+            "./js/timeline.js": "./js/timeline.js?v=20261214a",
+            "./js/topology.js": "./js/topology.js?v=20261214a",
+            "./js/transfers.js": "./js/transfers.js?v=20261214a",
+            "./js/utils.js": "./js/utils.js?v=20261214a",
+            "./js/versions.js": "./js/versions.js?v=20261214a",
+            "./js/websocket.js": "./js/websocket.js?v=20261214a"
         }
     }
     </script>
@@ -115,20 +116,20 @@
             </header>
 
             <div class="stats">
-                <div class="stat" title="Computers running Freenet that we can see">
+                <div class="stat" title="Freenet nodes that send us data">
                     <div class="stat-value" id="peer-count">-</div>
-                    <div class="stat-label">Peers</div>
-                    <div class="stat-hint">nodes on network</div>
+                    <div class="stat-label">Reporting nodes</div>
+                    <div class="stat-hint">chose to share data</div>
                 </div>
-                <div class="stat" title="Direct links between peers">
+                <div class="stat" title="Links that reporting nodes have told us about">
                     <div class="stat-value" id="connection-count">-</div>
                     <div class="stat-label">Connections</div>
-                    <div class="stat-hint">peer-to-peer links</div>
+                    <div class="stat-hint">seen by reporting nodes</div>
                 </div>
-                <div class="stat" title="Network operations observed">
+                <div class="stat" title="Operations that reporting nodes have told us about">
                     <div class="stat-value" id="event-count">-</div>
                     <div class="stat-label">Events</div>
-                    <div class="stat-hint">operations tracked</div>
+                    <div class="stat-hint">from reporting nodes</div>
                 </div>
                 <div class="stat" title="Current time being displayed">
                     <div class="stat-value" id="time-display">--:--</div>
@@ -136,6 +137,8 @@
                     <div class="stat-hint">drag timeline to travel</div>
                 </div>
             </div>
+
+            <div id="sample-notice">This page shows the Freenet nodes that send us data, not the whole network.</div>
 
             <div class="dashboard">
                 <div class="panel">
@@ -154,6 +157,7 @@
                         <span class="legend-item"><span class="legend-marker gateway"></span>Gateway</span>
                         <span class="legend-item"><span class="legend-marker peer"></span>Peer</span>
                         <span class="legend-item"><span class="legend-line connection"></span>Connection</span>
+                        <span class="legend-item">Reporting nodes only</span>
                         <span class="legend-item"><span class="legend-contract-marker" aria-hidden="true">&#9678;</span>Contract Location</span>
                         <span class="legend-item find-my-peer" id="find-my-peer-btn" style="display: none;" onclick="findMyPeer()"><span class="legend-marker you"></span><a href="#" onclick="event.preventDefault()">Find My Peer</a></span>
                     </div>
@@ -163,6 +167,7 @@
                         <span class="legend-item"><span class="legend-marker gateway"></span>Gateway</span>
                         <span class="legend-item"><span class="legend-marker you"></span>You</span>
                         <span class="legend-item"><span class="legend-line tree-disconnected"></span>Disconnected</span>
+                        <span class="legend-item">Gaps may be nodes that do not share data</span>
                     </div>
                     <div class="ring-container" id="ring-container">
                         <div class="empty-state">
@@ -201,15 +206,15 @@
                 <div class="panel">
                     <div class="panel-header">
                         <div class="panel-tabs" role="tablist" aria-label="Dashboard panels">
-                            <button type="button" class="panel-tab active" id="tab-contracts" role="tab" tabindex="0" aria-selected="true" aria-controls="contracts-panel-content" onclick="switchRightTab('contracts')">Contracts <span class="tab-count" id="contract-tab-count">0</span></button>
+                            <button type="button" class="panel-tab active" id="tab-checks" role="tab" tabindex="0" aria-selected="true" aria-controls="checks-panel-content" onclick="switchRightTab('checks')">Checks</button>
+                            <button type="button" class="panel-tab" id="tab-contracts" role="tab" tabindex="-1" aria-selected="false" aria-controls="contracts-panel-content" onclick="switchRightTab('contracts')">Contracts <span class="tab-count" id="contract-tab-count">0</span></button>
                             <button type="button" class="panel-tab" id="tab-performance" role="tab" tabindex="-1" aria-selected="false" aria-controls="performance-panel-content" onclick="switchRightTab('performance')">Performance</button>
                             <button type="button" class="panel-tab" id="tab-versions" role="tab" tabindex="-1" aria-selected="false" aria-controls="versions-panel-content" onclick="switchRightTab('versions')">Versions</button>
                             <button type="button" class="panel-tab" id="tab-os" role="tab" tabindex="-1" aria-selected="false" aria-controls="os-panel-content" onclick="switchRightTab('os')" title="Operating systems">OS</button>
                             <button type="button" class="panel-tab" id="tab-resources" role="tab" tabindex="-1" aria-selected="false" aria-controls="resources-panel-content" onclick="switchRightTab('resources')">Resources</button>
-                            <button type="button" class="panel-tab" id="tab-checks" role="tab" tabindex="-1" aria-selected="false" aria-controls="checks-panel-content" onclick="switchRightTab('checks')">Checks</button>
                         </div>
                     </div>
-                    <div id="contracts-panel-content" role="tabpanel" aria-labelledby="tab-contracts">
+                    <div id="contracts-panel-content" role="tabpanel" aria-labelledby="tab-contracts" style="display: none;">
                     <div class="filter-bar" id="filter-bar">
                         <span class="filter-bar-label">Filters:</span>
                         <span class="filter-no-active" id="no-filters">None active</span>
@@ -227,6 +232,7 @@
                     </div>
                     </div><!-- /contracts-panel-content -->
                     <div id="performance-panel-content" class="performance-panel" role="tabpanel" aria-labelledby="tab-performance" style="display: none;">
+                        <div class="sample-note">Measured on reporting nodes only.</div>
                         <div class="metrics-chart-container" id="metrics-chart-container">
                             <div class="empty-state">
                                 <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 19h18"/><path d="M5 15l4-5 4 3 6-7"/></svg>
@@ -235,14 +241,17 @@
                         </div>
                     </div>
                     <div id="versions-panel-content" class="performance-panel" role="tabpanel" aria-labelledby="tab-versions" style="display: none;">
+                        <div class="sample-note">The chart counts reporting nodes only.</div>
                         <div class="metrics-chart-container" id="versions-chart-container">
                             <div class="empty-state">
                                 <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>
                                 <div>Loading version data...</div>
                             </div>
                         </div>
+                        <div id="gateway-joins"></div>
                     </div>
                     <div id="os-panel-content" class="performance-panel" role="tabpanel" aria-labelledby="tab-os" style="display: none;">
+                        <div class="sample-note">Reporting nodes only.</div>
                         <div class="os-container" id="os-container">
                             <div class="empty-state">
                                 <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
@@ -251,6 +260,7 @@
                         </div>
                     </div>
                     <div id="resources-panel-content" class="performance-panel" role="tabpanel" aria-labelledby="tab-resources" style="display: none;">
+                        <div class="sample-note">Reporting nodes only.</div>
                         <div class="resources-container" id="resources-container">
                             <div class="empty-state">
                                 <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M9 9h6v6H9zM9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
@@ -258,7 +268,8 @@
                             </div>
                         </div>
                     </div>
-                    <div id="checks-panel-content" class="performance-panel" role="tabpanel" aria-labelledby="tab-checks" style="display: none;">
+                    <div id="checks-panel-content" class="performance-panel" role="tabpanel" aria-labelledby="tab-checks">
+                        <div class="sample-note">Our own test client runs these checks against the network. They do not depend on anyone choosing to share data.</div>
                         <div class="checks-container" id="checks-container">
                             <div class="empty-state">
                                 <svg class="empty-state-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
@@ -331,6 +342,6 @@
     </div>
 
 
-    <script type="module" src="js/app.js?v=20261204c"></script>
+    <script type="module" src="js/app.js?v=20261214a"></script>
 </body>
 </html>

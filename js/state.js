@@ -55,7 +55,9 @@ export const state = {
     peerResources: {},
 
     // Right panel tab
-    rightPanelTab: 'contracts',  // 'contracts' | 'performance' | 'versions' | 'os' | 'resources'
+    optInSinceNs: null,        // when sharing telemetry became optional
+    gatewayJoins: null,
+    rightPanelTab: 'checks',  // 'checks' | 'contracts' | 'performance' | 'versions' | 'os' | 'resources'
 
     // Display
     displayedEvents: [],
