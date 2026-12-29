@@ -161,18 +161,55 @@ def test_a_disconnect_does_not_give_the_reporter_the_other_ends_ip(resources, re
     assert sent == {srv.anonymize_ip("8.8.8.8"): 111, srv.anonymize_ip("9.9.9.9"): 999}
 
 
-def test_a_disconnect_removes_the_edge(srv):
+@pytest.mark.parametrize("reporter", [
+    "A@8.8.8.8:31337 (@ 0.1)", "A@[::]:31337 (@ 0.7)", "A@192.168.1.5:31337 (@ 0.7)", "A"])
+@pytest.mark.parametrize("known_by", ["attrs_peer_id_to_ip", "peer_id_to_ip"])
+def test_a_disconnect_removes_the_edge(srv, known_by, reporter):
     """The reporter's IP was overwritten with the other end's, so both ends of
-    the edge looked the same and it was never found."""
+    the edge looked the same and it was never found. The removal has to reach
+    open browsers too, though a disconnect has no `this_peer` to show."""
     now = time.time_ns()
     a, b = "A@8.8.8.8:31337 (@ 0.1)", "B@9.9.9.9:31337 (@ 0.2)"
     srv.process_record(
         peer_record(now, "connect_connected", a, this_peer=a, connected_peer=b), store_history=False)
     assert srv.connections
-    srv.process_record(
-        peer_record(now + 1, "disconnect", a, from_peer_addr="9.9.9.9:31337"), store_history=False)
+    for name in {"attrs_peer_id_to_ip", "peer_id_to_ip"} - {known_by}:
+        getattr(srv, name).clear()
+
+    def disconnect(ts):
+        return srv.process_record(
+            peer_record(ts, "disconnect", reporter, from_peer_addr="9.9.9.9:31337"))
+
+    msg = disconnect(now + 1)
     assert srv.connections == {}
     assert srv.peers["8.8.8.8"]["connections"] == set()
+    anon_a, anon_b = srv.anonymize_ip("8.8.8.8"), srv.anonymize_ip("9.9.9.9")
+    assert msg["disconnection"] == (anon_a, anon_b)
+    assert (msg["event_type"], msg["peer_id"], msg["location"]) == ("disconnect", anon_a, 0.1)
+    assert msg["event_type"] in srv.REALTIME_EVENT_TYPES
+    # One that removes nothing is not shown, and neither goes into the history.
+    assert disconnect(now + 2) is None
+    assert not srv.event_history
+
+
+def test_a_silent_peer_known_only_by_its_attribute_stops_counting_as_live(srv):
+    """It is in no other peer's reports, so it never gets into `peers`, and
+    cleanup went only by the addresses there."""
+    now, limit = time.time_ns(), srv.STALE_PEER_THRESHOLD_NS
+    for pid, ip, last_heard in (("Gone", "8.8.8.8", now - limit - 10**9), ("Here", "9.9.9.9", now)):
+        attr = f"{pid}@{ip}:31337 (@ 0.1)"
+        srv.process_record(peer_record(now - 2 * limit, "peer_startup", attr, version="1"))
+        srv.process_record(peer_record(now - 2 * limit, "disconnect", attr, from_peer_addr="1.1.1.1:1"))
+        # Any later event counts, also one that names no address.
+        srv.process_record(peer_record(last_heard, "router_snapshot", pid))
+    assert srv.peers == {}
+    assert srv.get_network_state()["peer_lifecycle"]["active_count"] == 2
+
+    removed_peers, removed_connections, gone = srv.cleanup_stale_peers()
+    assert (removed_peers, removed_connections, gone) == ([], [], {"Gone"})
+    assert srv.get_network_state()["peer_lifecycle"]["active_count"] == 1
+    assert set(srv.attrs_peer_id_to_ip) == set(srv.attrs_peer_last_heard) == {"Here"}
+    assert set(srv.peer_lifecycle) == {"Here"}
 
 
 def test_a_peers_own_public_address_is_remembered(resources):
@@ -360,3 +397,16 @@ def test_a_peers_own_attribute_can_supply_its_public_ip(tmp_path):
         lifecycle_record(2, "x", "P@8.8.8.8:1 (@ 0.5)"),
     ])
     assert scan(log)[1] == {"P": "8.8.8.8"}
+
+
+def test_backfill_does_not_store_an_event_under_the_other_end(tmp_path, monkeypatch):
+    """from_peer_addr is the other end, not the peer the event belongs to."""
+    monkeypatch.setattr(backfill_db, "HISTORY_EVENT_TYPES",
+                        backfill_db.HISTORY_EVENT_TYPES | {"disconnect"})
+    now = time.time_ns()
+    conn = run_backfill(tmp_path, monkeypatch, [
+        peer_record(now, "disconnect", "A@[::]:31337 (@ 0.1)", from_peer_addr="9.9.9.9:31337"),
+        peer_record(now, "connect_rejected", "A@[::]:31337 (@ 0.1)", this_peer_addr="8.8.8.8:31337"),
+    ])
+    assert conn.execute("SELECT event_type, peer_id FROM events").fetchall() == [
+        ("connect_rejected", ws_server.anonymize_ip("8.8.8.8"))]

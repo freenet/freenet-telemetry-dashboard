@@ -198,8 +198,9 @@ def main():
                         # Determine display peer
                         display_ip = this_ip or other_ip
                         if not display_ip:
-                            # Try addr fields
-                            for af in ["this_peer_addr", "from_peer_addr", "peer_addr"]:
+                            # Not from_peer_addr: that is the other end, not
+                            # the peer this event belongs to.
+                            for af in ["this_peer_addr", "peer_addr"]:
                                 addr = body.get(af, "")
                                 if addr and ":" in addr:
                                     ip = addr_host(addr)
