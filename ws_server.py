@@ -19,6 +19,7 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
+from net_util import PEER_PATTERN, addr_host, canonical_peer_id, is_public_ip
 from opt_in import GatewayJoins, opt_in_since_ns, resolve_gateways
 from telemetry_db import TelemetryDB
 from collections import deque
@@ -1558,9 +1559,6 @@ peer_resources = {}  # anon_ip -> {peer, peer_id, ip_hash, location, timestamp, 
 MAX_TRACKED_HOSTING_PEERS = 5000
 peer_hosting_evictions = {}  # peer_key -> {timestamp, idle_ttl_total, budget_total, cost_total, resident_overhead_total, contract_count}
 
-# Pattern to parse peer strings like: "PeerId@IP:port (@ location)"
-PEER_PATTERN = re.compile(r'(\w+)@(\d+\.\d+\.\d+\.\d+):(\d+)\s*\(@\s*([\d.]+)\)')
-
 
 def anonymize_ip(ip: str) -> str:
     """Convert IP to anonymous identifier."""
@@ -1575,24 +1573,6 @@ def ip_hash(ip: str) -> str:
     if not ip:
         return ""
     return hashlib.sha256((peer_id_salt() + ip).encode()).hexdigest()[:6]
-
-
-# Local development only: without this the filter below hides every node a
-# developer can run. In production it would let test/CI nodes into the topology.
-ALLOW_PRIVATE_IPS = os.environ.get("FREENET_DASHBOARD_ALLOW_PRIVATE_IPS") == "1"
-
-
-def is_public_ip(ip: str) -> bool:
-    """Check if IP is a public (non-test) address."""
-    if not ip:
-        return False
-    if ALLOW_PRIVATE_IPS:
-        return ip != "localhost"
-    if ip.startswith("127.") or ip.startswith("172.") or ip.startswith("10.") or ip.startswith("192.168."):
-        return False
-    if ip.startswith("0.") or ip == "localhost":
-        return False
-    return True
 
 
 def cleanup_stale_peer_id(old_peer_id: str):
@@ -1632,22 +1612,41 @@ def parse_peer_string(peer_str):
     return None, None, None
 
 
-def canonical_peer_id(raw: str) -> str:
-    """Extract the stable bare ID from an attrs `peer_id` string.
+def resolve_reporter(raw_peer_attr):
+    """(peer_id, public IP, location) of the peer that sent an event.
 
-    That attribute is the peer's Display-formatted self-descriptor,
-    "ID@IP:PORT (@ LOC)", where IP:PORT is whatever the peer believes its
-    own local address is AT THE MOMENT of that specific event — e.g.
-    127.0.0.1/0.0.0.0 at startup before it learns its public address, or an
-    ephemeral bind for a given stream. That suffix is not stable across
-    events for the same peer, so using the raw string as an identity key
-    (peer_lifecycle, attrs_peer_id_to_ip, restart detection, ...) silently
-    fragments one peer into many never-matching keys. Extract just the ID.
+    For events whose only address is the attrs `peer_id`. A peer behind NAT
+    describes itself there with a private or wildcard bind address, or none, so
+    fall back to the public IP already learned for its ID from other events.
+    The IP is None when no public one is known.
     """
-    if not raw:
-        return raw
-    match = PEER_PATTERN.search(raw)
-    return match.group(1) if match else raw
+    if not isinstance(raw_peer_attr, str) or not raw_peer_attr:
+        return None, None, None
+    peer_id, ip, location = parse_peer_string(raw_peer_attr)
+    if is_public_ip(ip):
+        return peer_id, ip, location
+    peer_id = canonical_peer_id(raw_peer_attr)
+    ip = attrs_peer_id_to_ip.get(peer_id) or peer_id_to_ip.get(peer_id)
+    if not is_public_ip(ip):
+        return peer_id, None, None
+    # A location is derived from the address, so the one reported alongside a
+    # private address is not the peer's place on the ring.
+    return peer_id, ip, peers.get(ip, {}).get("location")
+
+
+def is_plausible_timestamp(timestamp, now_ns):
+    """Whether a periodic per-peer sample may replace the one we hold.
+
+    A future timestamp would shut out every later honest sample, since only
+    newer samples are accepted.
+    """
+    global _future_skew_drops
+    if isinstance(timestamp, bool) or not isinstance(timestamp, int):
+        return False
+    if timestamp - now_ns > METRICS_MAX_FUTURE_SKEW_NS:
+        _future_skew_drops += 1
+        return False
+    return timestamp > 0 and now_ns - timestamp <= _HOSTING_WINDOW_NS
 
 
 def prune_old_events():
@@ -2398,7 +2397,7 @@ def process_record(record, store_history=True):
     # sender's (the receiver's event leaves the window null).
     elif event_type in ("transfer_completed", "transfer_completed_large"):
         peer_addr = body.get("peer_addr") or ""
-        peer_ip = peer_addr.split(":")[0] if peer_addr else ""
+        peer_ip = addr_host(peer_addr)
         is_large_receive = (
             event_type == "transfer_completed_large" and body.get("direction") != "Send"
         )
@@ -2432,9 +2431,14 @@ def process_record(record, store_history=True):
     # test/CI nodes (private IPs) are filtered like everywhere else in the
     # dashboard. Returns a dedicated "resource" message for live broadcast.
     elif event_type == "resource_utilization":
-        r_pid, r_ip, r_loc = parse_peer_string(attrs.get("peer_id", ""))
-        if r_ip and is_public_ip(r_ip):
+        if not is_plausible_timestamp(timestamp, int(time.time() * 1_000_000_000)):
+            return None
+        r_pid, r_ip, r_loc = resolve_reporter(attrs.get("peer_id"))
+        if r_ip:
             anon = anonymize_ip(r_ip)
+            prev = peer_resources.get(anon)
+            if prev is not None and timestamp <= prev["timestamp"]:
+                return None
             sample = {
                 "peer": anon,
                 "peer_id": r_pid,
@@ -2454,30 +2458,14 @@ def process_record(record, store_history=True):
     # Hosting eviction counters from periodic `router_snapshot` events
     # (freenet-core #6463). Like `resource_utilization`, router_snapshot has no
     # this_peer/target IP in body and would be dropped by the display_ip guard.
-    # Resolve public IP from attrs["peer_id"] (full peer string or known peer_id).
+    # The public IP comes from attrs["peer_id"]; see resolve_reporter().
     elif event_type == "router_snapshot":
         global _hosting_evictions_since_ns
-        if isinstance(timestamp, bool) or not isinstance(timestamp, int):
-            return None
         now_ns = int(time.time() * 1_000_000_000)
-        if timestamp - now_ns > METRICS_MAX_FUTURE_SKEW_NS:
-            global _future_skew_drops
-            _future_skew_drops += 1
+        if not is_plausible_timestamp(timestamp, now_ns):
             return None
-        if timestamp <= 0 or now_ns - timestamp > _HOSTING_WINDOW_NS:
-            return None
-
-        raw_peer_attr = attrs.get("peer_id", "")
-        if not isinstance(raw_peer_attr, str) or not raw_peer_attr:
-            return None
-        r_pid, r_ip, _r_loc = parse_peer_string(raw_peer_attr)
-        # Fall back to attrs_peer_id_to_ip / peer_id_to_ip when peer_id has no
-        # IP OR carries a private/local bind address (e.g. 192.168.x.x / 0.0.0.0)
-        # for a NATted production peer whose public IP is already known.
-        if not r_ip or not is_public_ip(r_ip):
-            r_pid = r_pid or canonical_peer_id(raw_peer_attr)
-            r_ip = attrs_peer_id_to_ip.get(r_pid) or peer_id_to_ip.get(r_pid)
-        if r_ip and is_public_ip(r_ip):
+        r_pid, r_ip, _r_loc = resolve_reporter(attrs.get("peer_id"))
+        if r_ip:
             # Key by canonical peer identity (not shared IP) so multiple nodes
             # behind one NAT/host IP do not overwrite each other's monotonic
             # process counters and fabricate restart deltas.
@@ -2640,7 +2628,7 @@ def process_record(record, store_history=True):
             }
 
     # Extract reporting peer's IP to help filter test/CI data
-    reporting_ip = body.get("this_peer_addr", "").split(":")[0] if body.get("this_peer_addr") else None
+    reporting_ip = addr_host(body.get("this_peer_addr"))
     if not reporting_ip:
         # Try parsing from this_peer field
         _, reporting_ip, _ = parse_peer_string(body.get("this_peer", ""))
@@ -2698,24 +2686,20 @@ def process_record(record, store_history=True):
     for addr_field in ["from_addr", "to_addr", "peer_addr", "this_peer_addr", "from_peer_addr", "connected_peer_addr"]:
         addr = body.get(addr_field, "")
         if addr and ":" in addr:
-            ip = addr.split(":")[0]
+            ip = addr_host(addr)
             if ip and is_public_ip(ip) and ip in peers:
                 peers[ip]["last_seen"] = timestamp
 
     # Track attrs_peer_id -> IP mapping when we can associate them
     # This lets us link lifecycle data (keyed by attrs_peer_id) to topology peers (keyed by IP)
     if attrs_peer_id:
-        # From this_peer_addr or this_peer parsed IP
-        if this_ip and is_public_ip(this_ip):
-            attrs_peer_id_to_ip[attrs_peer_id] = this_ip
-        # Also check body address fields that might indicate the sender's IP
-        for addr_field in ["this_peer_addr", "from_peer_addr"]:
-            addr = body.get(addr_field, "")
-            if addr and ":" in addr:
-                addr_ip = addr.split(":")[0]
-                if is_public_ip(addr_ip):
-                    attrs_peer_id_to_ip[attrs_peer_id] = addr_ip
-                    break
+        # Only fields that describe the sender. Not from_peer_addr: a peer
+        # reporting a disconnect puts the peer that went away there.
+        own_ip = parse_peer_string(attrs["peer_id"])[1]
+        for ip in (addr_host(body.get("this_peer_addr")), this_ip, own_ip):
+            if is_public_ip(ip):
+                attrs_peer_id_to_ip[attrs_peer_id] = ip
+                break
 
     # Update peer state
     updated_peers = []
@@ -2825,7 +2809,7 @@ def process_record(record, store_history=True):
         # Get the disconnected peer's address from the body
         from_peer_addr = body.get("from_peer_addr", "")
         if from_peer_addr and ":" in from_peer_addr:
-            disconnected_ip = from_peer_addr.split(":")[0]
+            disconnected_ip = addr_host(from_peer_addr)
             # this_ip is the peer reporting the disconnect.
             # Disconnect events don't have a "this_peer" field, so this_ip is
             # usually None.  Fall back to the attrs_peer_id -> IP mapping that
