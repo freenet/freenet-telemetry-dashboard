@@ -126,10 +126,7 @@ class GatewayJoins:
             return
         self.hours[key] = cells
         self._prune(now_ns)
-        try:
-            db.set_meta(self.META_KEY, orjson.dumps(self.hours).decode())
-        except Exception as e:  # must not drop the rest of the log batch
-            print(f"Failed to save gateway joins: {e}", flush=True)
+        db.set_meta_or_retry(self.META_KEY, orjson.dumps(self.hours).decode())
 
     def _prune(self, now_ns):
         oldest = now_ns // HOUR_NS - WINDOW_HOURS
