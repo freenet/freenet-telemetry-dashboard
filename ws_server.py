@@ -3360,6 +3360,7 @@ def get_network_state():
         "opt_in_since_ns": opt_in_since_ns(),
         "gateway_joins": gateway_joins.summary(),
         "checks": db.get_check_state(),  # synthetic network checks (#4665)
+        "db_health": db.write_health(),  # is history still being stored?
     }
 
 
@@ -3554,6 +3555,17 @@ CLEANUP_INTERVAL_SECONDS = 60  # Run cleanup every 60 seconds
 CONNECTION_TTL_NS = 15 * 60 * 10**9  # 15 minutes in nanoseconds
 
 
+def save_ingest_offset(offset):
+    """Record where a restart resumes reading the log.
+
+    Skipped while rows are still waiting to be written: the restart would
+    never re-read them. The old offset then stands, and the restart stores
+    some rows twice instead.
+    """
+    if db.durable:
+        db.set_meta("ingest_offset", str(offset))
+
+
 async def periodic_cleanup():
     """Periodically clean up all stale data and broadcast removals to clients."""
     while True:
@@ -3610,8 +3622,7 @@ async def periodic_cleanup():
             db.prune()
             # Store current file offset for resume on restart
             try:
-                offset = TELEMETRY_LOG.stat().st_size
-                db.set_meta("ingest_offset", str(offset))
+                save_ingest_offset(TELEMETRY_LOG.stat().st_size)
             except FileNotFoundError:
                 pass
 
@@ -3941,6 +3952,11 @@ async def handle_client(websocket):
         print(f"Client disconnected ({client_ip_hash or 'unknown'}){suffix}. Total: {len(clients)}")
 
 
+# How long the startup replay may wait, in total, for a database that cannot be
+# written before it carries on and lets the oldest unwritten rows go.
+REPLAY_DB_WAIT_SECONDS = 300
+
+
 async def load_initial_state():
     """Load existing telemetry to build initial network state.
 
@@ -4019,7 +4035,19 @@ async def load_initial_state():
         # required so f.tell() stays usable: tell() raises inside text-file
         # iteration. 2026-05-22: resuming into a high-volume live log hung
         # startup indefinitely here.
+        db_wait_deadline = None
         while f.tell() < file_size:
+            # The replay reads much faster than live ingest, so it could
+            # overflow the write buffers within one retry delay.
+            while db.backlogged:
+                db._try_flush()
+                if not db.backlogged:
+                    break
+                if db_wait_deadline is None:
+                    db_wait_deadline = time.monotonic() + REPLAY_DB_WAIT_SECONDS
+                if time.monotonic() >= db_wait_deadline:
+                    break
+                await asyncio.sleep(0.5)
             line = f.readline()
             if not line:
                 break
@@ -4048,8 +4076,12 @@ async def load_initial_state():
 
         # Store final position for next startup
         final_offset = f.tell()
-        db.flush()
-        db.set_meta("ingest_offset", str(final_offset))
+        try:
+            db.flush()
+            save_ingest_offset(final_offset)
+        except Exception as e:
+            # Not fatal: the rows stay buffered and the cleanup loop retries.
+            print(f"Failed to store the replayed rows: {e}", flush=True)
         try:
             now_ns = time.time_ns()
             prune_stale_hosting_evictions(now_ns)
