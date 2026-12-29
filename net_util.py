@@ -13,7 +13,8 @@ from functools import lru_cache
 # developer can run. In production it would let test/CI nodes into the topology.
 ALLOW_PRIVATE_IPS = os.environ.get("FREENET_DASHBOARD_ALLOW_PRIVATE_IPS") == "1"
 
-# Peer strings like "PeerId@IP:port (@ location)"
+# Peer strings like "PeerId@IP:port (@ location)". IPv4 only: the topology is
+# keyed by IPv4 address, and nodes report IPv6 here only as the wildcard [::].
 PEER_PATTERN = re.compile(r'(\w+)@(\d+\.\d+\.\d+\.\d+):(\d+)\s*\(@\s*([\d.]+)\)')
 # The ID alone, whatever address follows: a node bound to every interface
 # describes itself as "PeerId@[::]:port (@ location)".

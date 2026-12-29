@@ -15,32 +15,26 @@ from net_util import PEER_PATTERN, canonical_peer_id, is_public_ip
 TELEMETRY_DIR = "/mnt/media/freenet-telemetry"
 OUTPUT_FILE = "/var/www/freenet-dashboard/version_history.json"
 
-def find_peer_ip(peer_id, body, known_ip):
-    """The IP to remember for a peer, given one more event it reported.
 
-    The first address seen is kept until a public one turns up: peers behind
-    NAT report a private bind address first. Only an address given for the
-    peer's own ID may replace it, because `target` is often some other peer and
-    a CI node must not inherit a gateway's public address.
+def own_public_ip(peer_id, peer_strings):
+    """The public IP given for this peer itself in one of its own events.
+
+    The ID has to match: `target` is often some other peer, and a CI node must
+    not inherit a gateway's address. Private addresses are passed over, because
+    a peer behind NAT reports its bind address until it learns the public one.
     """
-    for field in ("this_peer", "requester", "target"):
-        value = body.get(field)
+    for value in peer_strings:
         match = PEER_PATTERN.search(value) if isinstance(value, str) else None
-        if not match:
-            continue
-        ip = match.group(2)
-        if known_ip is None:
-            known_ip = ip
-        elif match.group(1) == peer_id and is_public_ip(ip):
-            return ip
-    return known_ip
+        if match and match.group(1) == peer_id and is_public_ip(match.group(2)):
+            return match.group(2)
+    return None
 
 
 def process_file(filepath, lifecycle, peer_ips):
     """Process a single OTLP JSON log file for peer_startup/shutdown events.
 
-    Also records any IP seen for a peer_id (from any event type, not just
-    peer_startup/shutdown which carry no IP) into `peer_ips`, so the caller
+    Also records the first public IP seen for a peer_id (from any event type,
+    not just peer_startup/shutdown) into `peer_ips`, so the caller
     can filter out CI/simulated-network test peers (Docker loopback
     addresses) before writing the version history — matching the production
     filter ws_server.py applies to the live "Versions" panel.
@@ -80,8 +74,10 @@ def process_file(filepath, lifecycle, peer_ips):
                                     except:
                                         pass
 
-                            if peer_id and not is_public_ip(peer_ips.get(peer_id)):
-                                ip = find_peer_ip(peer_id, body, peer_ips.get(peer_id))
+                            if peer_id and peer_id not in peer_ips:
+                                ip = own_public_ip(peer_id, (
+                                    attrs["peer_id"], body.get("this_peer"),
+                                    body.get("requester"), body.get("target")))
                                 if ip:
                                     peer_ips[peer_id] = ip
 
@@ -144,7 +140,7 @@ def main():
     # Drop peers never seen on a public IP (CI / simulated-network-test runs,
     # which use Docker loopback addresses) so they can't masquerade as a real
     # version rollout on the dashboard.
-    dropped = [pid for pid in lifecycle if not is_public_ip(peer_ips.get(pid))]
+    dropped = [pid for pid in lifecycle if pid not in peer_ips]
     for pid in dropped:
         del lifecycle[pid]
     print(f"Dropped {len(dropped)} non-public-IP (CI/test) peers")

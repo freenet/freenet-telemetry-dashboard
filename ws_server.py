@@ -2693,17 +2693,13 @@ def process_record(record, store_history=True):
     # Track attrs_peer_id -> IP mapping when we can associate them
     # This lets us link lifecycle data (keyed by attrs_peer_id) to topology peers (keyed by IP)
     if attrs_peer_id:
-        # From this_peer_addr or this_peer parsed IP
-        if this_ip and is_public_ip(this_ip):
-            attrs_peer_id_to_ip[attrs_peer_id] = this_ip
-        # Also check body address fields that might indicate the sender's IP
-        for addr_field in ["this_peer_addr", "from_peer_addr"]:
-            addr = body.get(addr_field, "")
-            if addr and ":" in addr:
-                addr_ip = addr_host(addr)
-                if is_public_ip(addr_ip):
-                    attrs_peer_id_to_ip[attrs_peer_id] = addr_ip
-                    break
+        # Only fields that describe the sender. Not from_peer_addr: a peer
+        # reporting a disconnect puts the peer that went away there.
+        own_ip = parse_peer_string(attrs["peer_id"])[1]
+        for ip in (addr_host(body.get("this_peer_addr")), this_ip, own_ip):
+            if is_public_ip(ip):
+                attrs_peer_id_to_ip[attrs_peer_id] = ip
+                break
 
     # Update peer state
     updated_peers = []

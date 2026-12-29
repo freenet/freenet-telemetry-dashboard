@@ -127,6 +127,65 @@ def test_a_natted_peer_is_shown_at_its_known_public_ip(resources, known_by, repo
     assert set(srv.peer_resources) == {anon}
 
 
+def peer_record(ts, event_type, peer_id, **body):
+    record = resource_record(ts, peer_id)
+    record["attributes"][0]["value"]["stringValue"] = event_type
+    record["body"]["stringValue"] = orjson.dumps(body).decode()
+    return record
+
+
+@pytest.mark.parametrize("remote", ["8.8.8.8:31337", "[::ffff:8.8.8.8]:31337"])
+def test_a_disconnect_does_not_give_the_reporter_the_other_ends_ip(resources, remote):
+    """from_peer_addr is the peer that went away. Read as the sender's own, it
+    put the sender's figures on that peer's row, and let test nodes in."""
+    srv = resources
+    now = time.time_ns()
+    gw, nat = "Gw@8.8.8.8:31337 (@ 0.1)", "Nat@[::]:31337 (@ 0.9)"
+
+    def feed(*args, **body):
+        return srv.process_record(peer_record(*args, **body), store_history=False)
+
+    feed(now, "connect_connected", gw, this_peer=gw, connected_peer="Nat@9.9.9.9:31337 (@ 0.2)")
+    assert frozenset({"8.8.8.8", "9.9.9.9"}) in srv.connections
+    feed(now + 1, "resource_utilization", gw, memory_rss_bytes=111)
+    feed(now + 2, "disconnect", nat, from_peer_addr=remote)
+    feed(now + 3, "disconnect", "CI@172.17.0.2:31337 (@ 0.3)", from_peer_addr=remote)
+
+    msg = feed(now + 4, "resource_utilization", nat, memory_rss_bytes=999)
+    assert msg["peer"] == srv.anonymize_ip("9.9.9.9")
+    assert feed(now + 5, "resource_utilization", "CI@172.17.0.2:31337 (@ 0.3)",
+                memory_rss_bytes=5) is None
+    sent = {
+        peer: r["memory_rss_bytes"]
+        for peer, r in srv.get_network_state()["peer_resources"].items()}
+    assert sent == {srv.anonymize_ip("8.8.8.8"): 111, srv.anonymize_ip("9.9.9.9"): 999}
+
+
+def test_a_disconnect_removes_the_edge(srv):
+    """The reporter's IP was overwritten with the other end's, so both ends of
+    the edge looked the same and it was never found."""
+    now = time.time_ns()
+    a, b = "A@8.8.8.8:31337 (@ 0.1)", "B@9.9.9.9:31337 (@ 0.2)"
+    srv.process_record(
+        peer_record(now, "connect_connected", a, this_peer=a, connected_peer=b), store_history=False)
+    assert srv.connections
+    srv.process_record(
+        peer_record(now + 1, "disconnect", a, from_peer_addr="9.9.9.9:31337"), store_history=False)
+    assert srv.connections == {}
+    assert srv.peers["8.8.8.8"]["connections"] == set()
+
+
+def test_a_peers_own_public_address_is_remembered(resources):
+    """Once a peer has learned its address it reports it; it may later restart
+    its description from the wildcard bind."""
+    srv = resources
+    now = time.time_ns()
+    srv.process_record(peer_record(now, "disconnect", "P@8.8.8.8:31337 (@ 0.1)",
+                                   from_peer_addr="9.9.9.9:31337"), store_history=False)
+    msg = srv.process_record(resource_record(now, "P@[::]:31337 (@ 0.4)"), store_history=False)
+    assert msg["peer"] == srv.anonymize_ip("8.8.8.8")
+
+
 def test_a_public_reporter_needs_no_lookup(resources):
     srv = resources
     srv.peer_id_to_ip["P"] = "9.9.9.9"
@@ -219,6 +278,17 @@ def test_backfill_stores_only_public_peers(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_backfill_reads_dual_stack_address_fields(tmp_path, monkeypatch):
+    now = time.time_ns()
+    conn = run_backfill(tmp_path, monkeypatch, [
+        peer_record(now, "put_request", "P", id="TXPUB", this_peer_addr="[::ffff:8.8.8.8]:1"),
+        peer_record(now, "put_request", "Q", id="TXPRIV", this_peer_addr="[::ffff:192.168.1.5]:1"),
+    ])
+    rows = conn.execute("SELECT tx_id, peer_id FROM events").fetchall()
+    conn.close()
+    assert rows == [("TXPUB", ws_server.anonymize_ip("8.8.8.8"))]
+
+
 def test_backfill_creates_every_index_the_server_expects(tmp_path, monkeypatch):
     conn = run_backfill(tmp_path, monkeypatch, [make_record("put_request", time.time_ns())])
     have = {name for (name,) in conn.execute(
@@ -266,12 +336,27 @@ def test_a_later_public_ip_replaces_a_private_one(tmp_path):
     assert scan(log)[1] == {"P": "8.8.8.8"}
 
 
-def test_a_test_peer_does_not_borrow_its_targets_public_ip(tmp_path):
-    """`target` is often some other peer. Replacing a private address with it
-    would turn CI nodes into production peers."""
+@pytest.mark.parametrize("first", [
+    {"this_peer": "CI@172.17.0.2:1 (@ 0.5)"},
+    # Bound to every interface, so its own string carries no IPv4 address.
+    {"this_peer": "CI@[::]:1 (@ 0.5)", "target": "Gateway@8.8.8.8:1 (@ 0.5)"},
+    {},
+])
+def test_a_test_peer_does_not_borrow_its_targets_public_ip(tmp_path, first):
+    """`target` is often some other peer. Taking its address would turn CI
+    nodes into production peers."""
     log = tmp_path / "logs.jsonl"
     write_log(log, [
-        lifecycle_record(1, "x", "CI", this_peer="CI@172.17.0.2:1 (@ 0.5)"),
+        lifecycle_record(1, "x", "CI", **first),
         lifecycle_record(2, "x", "CI", target="Gateway@8.8.8.8:1 (@ 0.5)"),
     ])
-    assert scan(log)[1] == {"CI": "172.17.0.2"}
+    assert scan(log)[1] == {}
+
+
+def test_a_peers_own_attribute_can_supply_its_public_ip(tmp_path):
+    log = tmp_path / "logs.jsonl"
+    write_log(log, [
+        lifecycle_record(1, "x", "P@[::]:1 (@ 0.5)"),
+        lifecycle_record(2, "x", "P@8.8.8.8:1 (@ 0.5)"),
+    ])
+    assert scan(log)[1] == {"P": "8.8.8.8"}
