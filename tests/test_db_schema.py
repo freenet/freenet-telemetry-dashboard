@@ -15,8 +15,7 @@ class TestAdditiveOnlyMigration:
     `status` is left in place and untouched, the two new columns are appended
     beside it, and no row is rewritten. That keeps a rollback to pre-#16 code
     working, which matters because flush() batches every table into one
-    transaction and _try_flush disables the DB permanently on error — a missing
-    column would silently stop ALL ingest, not just transactions.
+    transaction — a missing column would stop ALL ingest, not just transactions.
     """
 
     LEGACY_ROWS = [
@@ -378,7 +377,7 @@ class TestMigrationRepairsADatabaseThatRanTheRenamingVersion:
     """The superseded migration renamed `status` away. CREATE TABLE IF NOT
     EXISTS cannot bring a renamed column back, so without an explicit repair a
     rollback to pre-#16 code fails with "no such column: status" — and
-    _try_flush swallows that by disabling writes permanently, so the process
+    that code's _try_flush swallows it by disabling writes for good, so the process
     keeps running while persisting nothing.
     """
 

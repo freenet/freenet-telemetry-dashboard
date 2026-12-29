@@ -2184,7 +2184,7 @@ def track_transaction(tx_id, event_type, timestamp, peer_id, contract_key=None,
         tx["tx_shape"], tx["outcome"], duration_ms, len(tx["events"])
     )
     if is_end:
-        db.compute_flows_for_tx(tx_id)
+        db.compute_flows_for_tx(tx_id, tx["events"])
 
 
 def process_record(record, store_history=True):
@@ -3367,6 +3367,7 @@ def get_network_state():
         "opt_in_since_ns": opt_in_since_ns(),
         "gateway_joins": gateway_joins.summary(),
         "checks": db.get_check_state(),  # synthetic network checks (#4665)
+        "db_health": db.write_health(),  # is history still being stored?
     }
 
 
@@ -3620,7 +3621,9 @@ async def periodic_cleanup():
             save_restart_state()
         except Exception as e:
             print(f"[cleanup] Error saving restart state: {e}")
-        db.prune()
+        # While writes fail, prune() would block for the busy_timeout again.
+        if db.write_health()["db_write_ok"]:
+            db.prune()
 
 
 # Where ingest has got to in TELEMETRY_LOG. load_initial_state() replays through
@@ -3655,16 +3658,17 @@ def save_restart_state(after_replay=False):
     lies between would be lost. The reverse is harmless. Events flushed after
     the position are inserted again, which is benign (see telemetry_db.py).
 
+    While the DB cannot be written, all of it stays as last stored, and a
+    restart reads the log again from there.
+
     This must stay free of awaits, so that log_tail cannot move meanwhile.
     """
     try:
         db.flush()
-        # After a write error the DB drops everything until a restart, which
-        # should then replay it.
-        flushed = db._enabled
-    except Exception as e:
-        print(f"Failed to flush the DB: {e}", flush=True)
-        flushed = False
+    except Exception:
+        return  # logged by flush(), which keeps the rows for the next try
+    if not db.durable:
+        return
 
     now_ns = time.time_ns()
     prune_stale_hosting_evictions(now_ns)
@@ -3679,7 +3683,7 @@ def save_restart_state(after_replay=False):
     if contract_propagation:
         state["contract_propagation"] = contract_propagation
     metas = {key: orjson.dumps(value).decode() for key, value in state.items()}
-    if flushed and log_tail is not None and log_tail.inode is not None:
+    if log_tail is not None and log_tail.inode is not None:
         metas["ingest_position"] = f"{log_tail.inode}:{log_tail.offset}"
         metas["ingest_offset"] = log_tail.offset
     db.set_metas(metas)
@@ -3966,6 +3970,11 @@ async def handle_client(websocket):
         print(f"Client disconnected ({client_ip_hash or 'unknown'}){suffix}. Total: {len(clients)}")
 
 
+# How long the startup replay waits for a database that cannot be written before
+# it carries on and lets the oldest unwritten rows go.
+REPLAY_DB_WAIT_SECONDS = 300
+
+
 async def load_initial_state():
     """Load existing telemetry to build initial network state.
 
@@ -4044,7 +4053,21 @@ async def load_initial_state():
     memory_cutoff = now_ns - MAX_HISTORY_AGE_NS
     has_db = log_tail.resumed
 
+    db_wait_deadline = None
     while not (log_tail.inode == end_inode and log_tail.offset >= end_offset):
+        # The replay reads much faster than live ingest, so it could
+        # overflow the write buffers within one retry delay.
+        if not db.backlogged:
+            db_wait_deadline = None
+        while db.backlogged:
+            db._try_flush()
+            if not db.backlogged:
+                break
+            if db_wait_deadline is None:
+                db_wait_deadline = time.monotonic() + REPLAY_DB_WAIT_SECONDS
+            if time.monotonic() >= db_wait_deadline:
+                break
+            await asyncio.sleep(0.5)
         line = log_tail.readline()
         if line is None:
             break

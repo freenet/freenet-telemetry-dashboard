@@ -6,6 +6,7 @@ logs-<UTC time>.jsonl, then create a new logs.jsonl.
 """
 import asyncio
 import os
+import sqlite3
 import time
 
 import orjson
@@ -299,18 +300,25 @@ def test_replay_stores_its_snapshots_with_its_position(ingest):
     assert states["c"]["peer"]["hash"] == 2
 
 
-def test_what_a_disabled_db_dropped_is_replayed(ingest):
+def test_what_a_locked_db_did_not_store_is_replayed(ingest):
+    append(ingest.log, 1)
+    ingest.db.conn.execute("PRAGMA busy_timeout=0")
+    lock = sqlite3.connect(ingest.db.db_path, isolation_level=None)
+
     async def scenario():
-        append(ingest.log, 1)
         await ingest.load_initial_state()
-        tailer = asyncio.create_task(ingest.tail_log())
-        ingest.db._enabled = False  # as after a failed write
         append(ingest.log, 2)
+        tail = asyncio.create_task(ingest.tail_log())
         await until_seen(ingest, 1, 2)
-        await clean_up(ingest)
-        await stop(tailer)
+        lock.execute("BEGIN IMMEDIATE")
+        ingest.save_restart_state()
+        await stop(tail)
+
     asyncio.run(scenario())
-    ingest.db._enabled = True
+    lock.close()
+    # The process ends here, and with it the rows it still held.
+    for buffered in ingest.db._buffers():
+        buffered.clear()
     assert restart_with_no_live_phase(ingest) == [2]
 
 
