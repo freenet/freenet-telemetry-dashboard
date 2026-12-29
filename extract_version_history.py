@@ -66,7 +66,8 @@ def process_file(filepath, lifecycle, peer_ips):
     """
     count = 0
     events = 0
-    with open(filepath, 'r') as f:
+    # errors='replace': see log_tail.py on torn collector writes.
+    with open(filepath, 'r', errors='replace') as f:
         for line in f:
             if not line.strip():
                 continue

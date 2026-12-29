@@ -35,6 +35,24 @@ def test_the_mode_is_kept_and_a_new_file_is_readable_by_the_web_server(tmp_path)
     assert path.read_bytes() == b"2"
 
 
+@pytest.mark.parametrize("permitted", [True, False])
+def test_the_owner_is_kept_where_permitted(tmp_path, monkeypatch, permitted):
+    path = tmp_path / "f.json"
+    path.write_bytes(b"old")
+    calls = []
+
+    def chown(target, uid, gid):
+        calls.append((uid, gid))
+        if not permitted:
+            raise PermissionError
+
+    monkeypatch.setattr(os, "chown", chown)
+    owner = path.stat().st_uid, path.stat().st_gid
+    atomic_write(path, b"new")
+    assert calls == [owner]
+    assert path.read_bytes() == b"new"
+
+
 def test_a_symlink_stays_a_symlink(tmp_path):
     target = tmp_path / "target"
     target.write_bytes(b"old")

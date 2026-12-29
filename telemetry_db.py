@@ -1349,6 +1349,17 @@ class TelemetryDB:
             (key, str(value)),
         )
 
+    def set_metas(self, values):
+        """Write several metadata values, all or none of them."""
+        self.conn.execute("BEGIN")
+        try:
+            for key, value in values.items():
+                self.set_meta(key, value)
+            self.conn.execute("COMMIT")
+        except BaseException:
+            self.conn.execute("ROLLBACK")
+            raise
+
     # ---- Network checks (freenet-core #4665) ----
     #
     # Unbuffered: a few rows a night, so batching would only add a window in

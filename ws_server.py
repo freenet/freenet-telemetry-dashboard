@@ -3607,35 +3607,15 @@ async def periodic_cleanup():
                           f"max_queue={max_qsize}/{CLIENT_QUEUE_MAX}, "
                           f"total_dropped={total_dropped}, "
                           f"event_history={len(event_history)}/{MAX_HISTORY_EVENTS}")
-            # Flush and maintain SQLite DB
-            db.flush()
-            store_ingest_position()
-            db.prune()
-
-            # Snapshot contract_states and propagation for restart recovery
-            if contract_states:
-                db.set_meta("contract_states", orjson.dumps(contract_states).decode())
-            if contract_propagation:
-                db.set_meta("contract_propagation", orjson.dumps(contract_propagation).decode())
-
         except Exception as e:
             print(f"[cleanup] Error during periodic cleanup: {e}")
 
-        # On its own so that a failure above cannot stop it being written.
-        # Written even when empty, so a stored snapshot cannot outlive its peers.
+        # On its own so that a failure above cannot stop it.
         try:
-            lifecycle = lifecycle_snapshot(time.time_ns())
-            db.set_meta("peer_lifecycle", orjson.dumps(lifecycle).decode())
+            save_restart_state()
         except Exception as e:
-            print(f"[cleanup] Error snapshotting peer_lifecycle: {e}")
-
-        try:
-            now_ns = time.time_ns()
-            prune_stale_hosting_evictions(now_ns)
-            ev_snap = hosting_evictions_snapshot(now_ns)
-            db.set_meta("hosting_evictions", orjson.dumps(ev_snap).decode())
-        except Exception as e:
-            print(f"[cleanup] Error snapshotting hosting_evictions: {e}")
+            print(f"[cleanup] Error saving restart state: {e}")
+        db.prune()
 
 
 # Where ingest has got to in TELEMETRY_LOG. load_initial_state() replays through
@@ -3662,18 +3642,42 @@ def open_log_tail():
     )
 
 
-def store_ingest_position():
-    """Record where a restart should resume.
+def save_restart_state():
+    """Store what a restart needs: the in-memory snapshots and where to resume.
 
-    Call it right after db.flush(), with no await in between: every line before
-    the position is then in the DB (unless a write error has disabled the DB).
-    Events flushed after it are inserted again by a restart, which is benign
-    (see telemetry_db.py); a position ahead of the DB would lose them.
+    A restart loads the snapshots and replays the log from the position, so
+    neither the snapshots nor the DB may be older than the position: whatever
+    lies between would be lost. The reverse is harmless. Events flushed after
+    the position are inserted again, which is benign (see telemetry_db.py).
+
+    This must stay free of awaits, so that log_tail cannot move meanwhile.
     """
-    if log_tail is None or log_tail.inode is None:
-        return
-    db.set_meta("ingest_position", f"{log_tail.inode}:{log_tail.offset}")
-    db.set_meta("ingest_offset", log_tail.offset)
+    try:
+        db.flush()
+        # After a write error the DB drops everything until a restart, which
+        # should then replay it.
+        flushed = db._enabled
+    except Exception as e:
+        print(f"Failed to flush the DB: {e}", flush=True)
+        flushed = False
+
+    now_ns = time.time_ns()
+    prune_stale_hosting_evictions(now_ns)
+    # These two are written even when empty, so that a stored snapshot cannot
+    # outlive its peers.
+    state = {
+        "peer_lifecycle": lifecycle_snapshot(now_ns),
+        "hosting_evictions": hosting_evictions_snapshot(now_ns),
+    }
+    if contract_states:
+        state["contract_states"] = contract_states
+    if contract_propagation:
+        state["contract_propagation"] = contract_propagation
+    metas = {key: orjson.dumps(value).decode() for key, value in state.items()}
+    if flushed and log_tail is not None and log_tail.inode is not None:
+        metas["ingest_position"] = f"{log_tail.inode}:{log_tail.offset}"
+        metas["ingest_offset"] = log_tail.offset
+    db.set_metas(metas)
 
 
 async def tail_log():
@@ -3989,7 +3993,26 @@ async def load_initial_state():
     except Exception as e:
         print(f"Failed to restore opt-in state: {e}", flush=True)
 
+    # Restore contract_states and propagation from DB snapshot
+    if not contract_states:
+        saved = db.get_meta("contract_states")
+        if saved:
+            try:
+                contract_states.update(orjson.loads(saved))
+                print(f"Restored {len(contract_states)} contract states from DB snapshot", flush=True)
+            except Exception as e:
+                print(f"Failed to restore contract_states: {e}", flush=True)
+    if not contract_propagation:
+        saved = db.get_meta("contract_propagation")
+        if saved:
+            try:
+                contract_propagation.update(orjson.loads(saved))
+                print(f"Restored {len(contract_propagation)} propagation entries from DB snapshot", flush=True)
+            except Exception as e:
+                print(f"Failed to restore contract_propagation: {e}", flush=True)
     global log_tail
+    if log_tail is not None:
+        log_tail.close()
     log_tail = open_log_tail()
     if not log_tail.open():
         return
@@ -4038,41 +4061,19 @@ async def load_initial_state():
                         if len(event_history) > pre_len:
                             history_stored += 1
                         count += 1
-        except:
+        except Exception:
             continue
 
-    # Store final position for next startup
-    db.flush()
-    store_ingest_position()
     try:
-        now_ns = time.time_ns()
-        prune_stale_hosting_evictions(now_ns)
-        db.set_meta("hosting_evictions", orjson.dumps(hosting_evictions_snapshot(now_ns)).decode())
+        save_restart_state()
     except Exception as e:
-        print(f"Failed to persist hosting_evictions after replay: {e}", flush=True)
+        print(f"Failed to save restart state after replay: {e}", flush=True)
 
     print(f"Loaded {count} records. Found {len(peers)} peers, {len(connections)} connections.", flush=True)
     print(f"History: {history_eligible} eligible, {history_stored} stored, {len(event_history)} in buffer", flush=True)
     print(f"DB: {db.event_count()} events, {db.flow_count()} flows", flush=True)
     print(f"Transfer events: {len(transfer_events)} transfers for scatter plot", flush=True)
 
-    # Restore contract_states and propagation from DB snapshot
-    if not contract_states:
-        saved = db.get_meta("contract_states")
-        if saved:
-            try:
-                contract_states.update(orjson.loads(saved))
-                print(f"Restored {len(contract_states)} contract states from DB snapshot", flush=True)
-            except Exception as e:
-                print(f"Failed to restore contract_states: {e}", flush=True)
-    if not contract_propagation:
-        saved = db.get_meta("contract_propagation")
-        if saved:
-            try:
-                contract_propagation.update(orjson.loads(saved))
-                print(f"Restored {len(contract_propagation)} propagation entries from DB snapshot", flush=True)
-            except Exception as e:
-                print(f"Failed to restore contract_propagation: {e}", flush=True)
     # Precompute propagation from DB for contracts missing from snapshot
     precompute_propagation_from_db()
 

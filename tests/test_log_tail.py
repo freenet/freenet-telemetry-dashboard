@@ -85,6 +85,43 @@ def test_a_finished_file_that_was_deleted_is_followed_by_the_log(log):
     assert drain(tail) == ["b\n", "c\n"]
 
 
+def test_a_deleted_file_is_followed_by_the_next_rotated_one(log):
+    write(log, "old\n")
+    os.utime(rename(log, 1), (0, 0))  # read long ago, must not come back
+    write(log, "a\n")
+    os.utime(log, (100, 100))
+    tail = LogTail(log)
+    assert drain(tail) == ["a\n"]
+    rename(log, 2).unlink()
+    assert drain(tail) == []  # the gap before the new file appears
+    write(log, "b\n")
+    rename(log, 3)
+    write(log, "c\n")
+    assert drain(tail) == ["b\n", "c\n"]
+
+
+@pytest.mark.parametrize("moment", ["while listing", "before opening"])
+def test_a_rotation_during_open_loses_nothing(log, monkeypatch, moment):
+    write(log, "a\nb\n")
+    inode = log.stat().st_ino
+    tail = LogTail(log, inode=inode, offset=2)
+    name = "_stat" if moment == "while listing" else "_open"
+    real = getattr(tail, name)
+    calls = []
+
+    def rotate_first(*args):
+        calls.append(args)
+        # When listing, the second look at the log comes after the glob.
+        if len(calls) == (2 if name == "_stat" else 1):
+            rename(log, 1)
+            write(log, "c\n")
+        return real(*args)
+
+    monkeypatch.setattr(tail, name, rotate_first)
+    assert drain(tail) == ["b\n", "c\n"]
+    assert tail.resumed
+
+
 def test_a_finished_file_may_end_without_a_newline(log):
     write(log, "a\nb")
     tail = LogTail(log)

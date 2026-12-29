@@ -6,6 +6,7 @@ logs-<UTC time>.jsonl, then create a new logs.jsonl.
 """
 import asyncio
 import os
+import time
 
 import orjson
 import pytest
@@ -32,33 +33,50 @@ def rotate(path, stamp="2026-12-22T07-02-39.614"):
 
 @pytest.fixture
 def ingest(srv, tmp_path, monkeypatch):
-    """The server on a scratch log; `ingest.seen` lists the records it processed."""
+    """The server on a scratch log, with the parsing of records stubbed out.
+
+    `seen` lists the records it processed, `cleanups` counts finished cleanups.
+    Record n leaves n behind as the state of contract "c".
+    """
     srv.seen = []
+    srv.cleanups = 0
     srv.log = tmp_path / "logs.jsonl"
 
     def process_record(record, store_history=True):
         n = int(record["timeUnixNano"])
         srv.seen.append(n)
+        srv.contract_states["c"] = {"peer": {"hash": n, "timestamp": n}}
         srv.db.insert_event({"timestamp": n, "event_type": "test"})
+
+    def prune():
+        # The last step of a cleanup. The real one would delete the tiny test
+        # timestamps.
+        srv.cleanups += 1
 
     monkeypatch.setattr(srv, "TELEMETRY_LOG", srv.log)
     monkeypatch.setattr(srv, "process_record", process_record)
-    monkeypatch.setattr(srv, "CLEANUP_INTERVAL_SECONDS", 0)
-    # Left to run, it would prune the tiny test timestamps.
-    monkeypatch.setattr(srv.db, "prune", lambda: 0)
+    monkeypatch.setattr(srv, "CLEANUP_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(srv.db, "prune", prune)
     yield srv
-    del srv.seen, srv.log
+    del srv.seen, srv.cleanups, srv.log
 
 
-async def until(condition, timeout=3):
+async def until(condition, timeout=10):
     async with asyncio.timeout(timeout):
         while not condition():
             await asyncio.sleep(0.01)
 
 
-async def settle():
-    """Long enough for the idle tailer to poll the log again."""
-    await asyncio.sleep(0.3)
+async def until_seen(srv, *numbers):
+    await until(lambda: len(srv.seen) >= len(numbers))
+    assert srv.seen == list(numbers)
+
+
+async def clean_up(srv):
+    before = srv.cleanups
+    cleanup = asyncio.create_task(srv.periodic_cleanup())
+    await until(lambda: srv.cleanups > before)
+    await stop(cleanup)
 
 
 async def stop(*tasks):
@@ -93,9 +111,9 @@ def test_lines_written_between_replay_and_tailing_are_read(ingest):
         await ingest.load_initial_state()
         append(ingest.log, 2)
         tailer = asyncio.create_task(ingest.tail_log())
-        await settle()
+        await until_seen(ingest, 1, 2)
         append(ingest.log, 3)
-        await settle()
+        await until_seen(ingest, 1, 2, 3)
         await stop(tailer)
     asyncio.run(scenario())
     assert ingest.seen == [1, 2, 3]
@@ -106,13 +124,13 @@ def test_rotation_loses_neither_the_old_tail_nor_the_new_head(ingest):
         append(ingest.log, 1)
         await ingest.load_initial_state()
         tailer = asyncio.create_task(ingest.tail_log())
-        await settle()
+        await until_seen(ingest, 1)
         append(ingest.log, 2, 3)
         rotate(ingest.log)
         append(ingest.log, 4)
-        await settle()
+        await until_seen(ingest, 1, 2, 3, 4)
         append(ingest.log, 5)
-        await settle()
+        await until_seen(ingest, 1, 2, 3, 4, 5)
         await stop(tailer)
     asyncio.run(scenario())
     assert ingest.seen == [1, 2, 3, 4, 5]
@@ -123,10 +141,10 @@ def test_truncation_in_place_restarts_from_the_top(ingest):
         append(ingest.log, 1, 2, 3)
         await ingest.load_initial_state()
         tailer = asyncio.create_task(ingest.tail_log())
-        await settle()
+        await until_seen(ingest, 1, 2, 3)
         os.truncate(ingest.log, 0)
         append(ingest.log, 4)
-        await settle()
+        await until_seen(ingest, 1, 2, 3, 4)
         await stop(tailer)
     asyncio.run(scenario())
     assert ingest.seen == [1, 2, 3, 4]
@@ -137,12 +155,13 @@ def test_a_half_written_line_is_read_once_it_is_complete(ingest):
         append(ingest.log, 1)
         await ingest.load_initial_state()
         tailer = asyncio.create_task(ingest.tail_log())
-        await settle()
+        await until_seen(ingest, 1)
         with open(ingest.log, "ab", buffering=0) as f:
             f.write(line(2)[:20])
-            await settle()
+            await asyncio.sleep(0.3)  # the tailer polls every 0.1 s
+            assert ingest.seen == [1]
             f.write(line(2)[20:])
-            await settle()
+            await until_seen(ingest, 1, 2)
         await stop(tailer)
     asyncio.run(scenario())
     assert ingest.seen == [1, 2]
@@ -153,9 +172,7 @@ def test_cleanup_stores_what_was_processed_not_the_file_size(ingest):
         append(ingest.log, 1)
         await ingest.load_initial_state()
         append(ingest.log, 2)  # written, but nothing has read it yet
-        cleanup = asyncio.create_task(ingest.periodic_cleanup())
-        await asyncio.sleep(0.05)
-        await stop(cleanup)
+        await clean_up(ingest)
     asyncio.run(scenario())
     assert restart_with_no_live_phase(ingest) == [2]
 
@@ -165,12 +182,11 @@ def test_cleanup_position_follows_the_tailer(ingest):
         append(ingest.log, 1)
         await ingest.load_initial_state()
         tailer = asyncio.create_task(ingest.tail_log())
-        await settle()
+        await until_seen(ingest, 1)
         append(ingest.log, 2)
-        await until(lambda: 2 in ingest.seen)
-        cleanup = asyncio.create_task(ingest.periodic_cleanup())
-        await asyncio.sleep(0.05)
-        await stop(cleanup, tailer)
+        await until_seen(ingest, 1, 2)
+        await clean_up(ingest)
+        await stop(tailer)
     asyncio.run(scenario())
     append(ingest.log, 3)
     assert restart_with_no_live_phase(ingest) == [3]
@@ -233,11 +249,140 @@ def test_corrupt_bytes_are_skipped(ingest):
         append(ingest.log, 2)
         await ingest.load_initial_state()
         tailer = asyncio.create_task(ingest.tail_log())
-        await settle()
+        await until_seen(ingest, 1, 2)
         with open(ingest.log, "ab") as f:
             f.write(b"\xff\xfe torn \x80\n")
         append(ingest.log, 3)
-        await settle()
+        await until_seen(ingest, 1, 2, 3)
         await stop(tailer)
     asyncio.run(scenario())
     assert ingest.seen == [1, 2, 3]
+
+
+def test_the_position_is_never_ahead_of_the_snapshots(ingest, monkeypatch):
+    """Pruning can take seconds, and a stop in it kills the process."""
+    stored = []
+    real = ingest.db.prune
+
+    def prune():
+        stored.append((int(ingest.db.get_meta("ingest_offset")),
+                       orjson.loads(ingest.db.get_meta("contract_states"))))
+        real()
+
+    async def scenario():
+        append(ingest.log, 1)
+        await ingest.load_initial_state()
+        tailer = asyncio.create_task(ingest.tail_log())
+        append(ingest.log, 2)
+        await until_seen(ingest, 1, 2)
+        await clean_up(ingest)
+        await stop(tailer)
+
+    monkeypatch.setattr(ingest.db, "prune", prune)
+    asyncio.run(scenario())
+    offset, states = stored[0]
+    assert offset == 2 * len(line(1))
+    assert states["c"]["peer"]["hash"] == 2
+
+
+def test_replay_stores_its_snapshots_with_its_position(ingest):
+    ingest.contract_states["other"] = {"peer": {"hash": "x", "timestamp": 1}}
+    append(ingest.log, 1)
+    asyncio.run(ingest.load_initial_state())
+    append(ingest.log, 2)
+    ingest.contract_states.clear()
+    restart_with_no_live_phase(ingest)
+    # Killed before the first cleanup: both the restored and the replayed state
+    # must be there for the next start.
+    states = orjson.loads(ingest.db.get_meta("contract_states"))
+    assert states["other"]["peer"]["hash"] == "x"
+    assert states["c"]["peer"]["hash"] == 2
+
+
+def test_what_a_disabled_db_dropped_is_replayed(ingest):
+    async def scenario():
+        append(ingest.log, 1)
+        await ingest.load_initial_state()
+        tailer = asyncio.create_task(ingest.tail_log())
+        ingest.db._enabled = False  # as after a failed write
+        append(ingest.log, 2)
+        await until_seen(ingest, 1, 2)
+        await clean_up(ingest)
+        await stop(tailer)
+    asyncio.run(scenario())
+    ingest.db._enabled = True
+    assert restart_with_no_live_phase(ingest) == [2]
+
+
+def test_old_records_go_to_the_db_only_when_resuming(ingest, monkeypatch):
+    stored = {}
+    real = ingest.process_record
+
+    def process_record(record, store_history=True):
+        stored[int(record["timeUnixNano"])] = store_history
+        real(record, store_history)
+
+    monkeypatch.setattr(ingest, "process_record", process_record)
+    recent = time.time_ns()
+    append(ingest.log, 1, recent)
+    asyncio.run(ingest.load_initial_state())
+    append(ingest.log, 2)
+    asyncio.run(ingest.load_initial_state())
+    assert stored == {1: False, recent: True, 2: True}
+
+
+def test_a_long_outage_skips_rotated_files_older_than_the_history(ingest):
+    append(ingest.log, 1)
+    asyncio.run(ingest.load_initial_state())
+    append(ingest.log, 2)
+    long_ago = time.time() - 3 * 3600
+    os.utime(rotate(ingest.log, "2026-12-22T07-00-00.000"), (long_ago, long_ago))
+    append(ingest.log, 3)
+    an_hour_ago = time.time() - 3600
+    os.utime(rotate(ingest.log, "2026-12-22T09-00-00.000"), (an_hour_ago, an_hour_ago))
+    append(ingest.log, 4)
+    assert restart_with_no_live_phase(ingest) == [3, 4]
+
+
+def test_starting_before_the_log_exists(ingest):
+    async def scenario():
+        await ingest.load_initial_state()
+        tailer = asyncio.create_task(ingest.tail_log())
+        await asyncio.sleep(0)
+        append(ingest.log, 1)
+        await until_seen(ingest, 1)
+        await stop(tailer)
+    asyncio.run(scenario())
+
+
+def test_a_line_is_processed_whole_before_its_events_go_out(ingest, monkeypatch):
+    realtime = sorted(ingest.REALTIME_EVENT_TYPES)[0]
+    events = [{"type": "resource"}, {"type": "check"},
+              {"event_type": realtime}, {"event_type": "not realtime"}]
+    processed, sent = [], []
+
+    def process_record(record, store_history=True):
+        event = events[int(record["timeUnixNano"])]
+        processed.append(event)
+        return event
+
+    async def send(event):
+        # A cleanup may run here and store a position after this whole line.
+        assert processed == events
+        sent.append(event)
+
+    async def scenario():
+        ingest.log.touch()
+        await ingest.load_initial_state()
+        with open(ingest.log, "ab") as f:
+            f.write(orjson.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [
+                {"timeUnixNano": str(i)} for i in range(len(events))]}]}]}) + b"\n")
+        tailer = asyncio.create_task(ingest.tail_log())
+        await until(lambda: len(sent) >= 3)
+        await stop(tailer)
+
+    monkeypatch.setattr(ingest, "process_record", process_record)
+    monkeypatch.setattr(ingest, "broadcast", send)
+    monkeypatch.setattr(ingest, "buffer_event", send)
+    asyncio.run(scenario())
+    assert sent == events[:3]
