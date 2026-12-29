@@ -94,6 +94,18 @@ class LogTail:
         st = files[-1][1] if files else os.fstat(self._file.fileno())
         return st.st_ino, st.st_size
 
+    def unread(self):
+        """Roughly the bytes from the position to the end of the newest log file.
+
+        Lists the log directory. If the current file was deleted, only the log
+        itself counts.
+        """
+        files = self._files()
+        current = self._index(files)
+        if current is None:  # no file yet, or deleted while we were reading it
+            return sum(st.st_size for path, st in files if path == self.path)
+        return sum(st.st_size for _, st in files[current:]) - self.offset
+
     def _open(self, path, st, offset):
         """False if `path` was renamed or deleted since `st` was taken."""
         try:
