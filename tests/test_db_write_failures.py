@@ -469,6 +469,8 @@ def test_tailer_does_not_repeat_a_wait_the_replay_gave_up(live, clock, monkeypat
     assert read_with_small_buffers(live, clock, monkeypatch) == live.DB_WAIT_SECONDS
     live.log_tail.close()
     live.log_tail = None  # nothing is stored, so the tailer reads it all again
+    # It lists the log directory: too slow to do for every line of a backlog.
+    monkeypatch.setattr(live.LogTail, "unread", lambda self: pytest.fail("called"))
     waited = read_with_small_buffers(live, clock, monkeypatch, reader="tail_log")
     assert waited == 0
     assert live.log_tail.offset == live.TELEMETRY_LOG.stat().st_size

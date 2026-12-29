@@ -3709,11 +3709,15 @@ async def wait_for_db():
 
     A backlog in the log is read much faster than live ingest, so it could
     overflow the write buffers within one retry delay. At the live rate waiting
-    would gain nothing and stop the updates to clients. The replay and
-    tail_log() share one deadline per outage.
+    would gain nothing and stop the updates to clients, and the last stretch of
+    a replay fits in the buffers. The replay and tail_log() share one deadline
+    per outage.
     """
     global _db_wait_deadline
     while db.backlogged:
+        # First, as unread() is too slow to call for every line of a long backlog.
+        if _db_wait_deadline is not None and time.monotonic() >= _db_wait_deadline:
+            return
         if log_tail.unread() <= LIVE_LAG_BYTES:
             return
         db._try_flush()
@@ -3721,8 +3725,6 @@ async def wait_for_db():
             break
         if _db_wait_deadline is None:
             _db_wait_deadline = time.monotonic() + DB_WAIT_SECONDS
-        if time.monotonic() >= _db_wait_deadline:
-            return
         await asyncio.sleep(0.5)
     _db_wait_deadline = None
 

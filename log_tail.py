@@ -95,7 +95,11 @@ class LogTail:
         return st.st_ino, st.st_size
 
     def unread(self):
-        """Bytes from the position to the end of the newest log file."""
+        """Roughly the bytes from the position to the end of the newest log file.
+
+        Lists the log directory. If the current file was deleted, only the log
+        itself counts.
+        """
         files = self._files()
         current = self._index(files)
         if current is None:  # no file yet, or deleted while we were reading it
