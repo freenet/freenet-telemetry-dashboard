@@ -2177,7 +2177,7 @@ def track_transaction(tx_id, event_type, timestamp, peer_id, contract_key=None,
         tx["tx_shape"], tx["outcome"], duration_ms, len(tx["events"])
     )
     if is_end:
-        db.compute_flows_for_tx(tx_id)
+        db.compute_flows_for_tx(tx_id, tx["events"])
 
 
 def process_record(record, store_history=True):
@@ -3635,6 +3635,11 @@ async def periodic_cleanup():
         except Exception as e:
             print(f"[cleanup] Error during periodic cleanup: {e}")
 
+        # Each write below would block for the whole busy_timeout again. Nothing
+        # is lost: the held-back offset makes a restart re-read these events.
+        if not db.write_health()["db_write_ok"]:
+            continue
+
         # On its own so that a failure above cannot stop it being written.
         # Written even when empty, so a stored snapshot cannot outlive its peers.
         try:
@@ -3952,8 +3957,8 @@ async def handle_client(websocket):
         print(f"Client disconnected ({client_ip_hash or 'unknown'}){suffix}. Total: {len(clients)}")
 
 
-# How long the startup replay may wait, in total, for a database that cannot be
-# written before it carries on and lets the oldest unwritten rows go.
+# How long the startup replay waits for a database that cannot be written before
+# it carries on and lets the oldest unwritten rows go.
 REPLAY_DB_WAIT_SECONDS = 300
 
 
@@ -4042,6 +4047,7 @@ async def load_initial_state():
             while db.backlogged:
                 db._try_flush()
                 if not db.backlogged:
+                    db_wait_deadline = None
                     break
                 if db_wait_deadline is None:
                     db_wait_deadline = time.monotonic() + REPLAY_DB_WAIT_SECONDS

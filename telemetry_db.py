@@ -264,7 +264,7 @@ UNMATCHED_NF_TTL_NS = 10 * 60 * 1_000_000_000  # 10 minutes
 _MAX_SQLITE_INT64 = (1 << 63) - 1
 
 # Rows kept per table while the database cannot be written. At the ~110 events/s
-# seen in December 2026 this covers about 15 minutes and stays under 100 MB.
+# seen in December 2026 this covers about 15 minutes, in 100 to 200 MB.
 MAX_BUFFERED_ROWS = 100_000
 MAX_RETRY_DELAY_S = 60
 
@@ -291,7 +291,7 @@ class TelemetryDB:
         # Short-lived bounded cache of routed not_found events that arrived before
         # a delayed older success across a flush boundary: ck -> [min_ts, max_ts, seen_at_ns].
         self._recent_unmatched_nf = {}
-        self._check_buf = []  # (sql, params) of check results that hit an error
+        self._stmt_buf = []  # (sql, params) of rare single writes; see _write_now
         self._FLUSH_SIZE = 200
         self._enabled = True  # a failed flush never clears this; it is retried
         self._flush_failures = 0  # consecutive
@@ -467,25 +467,15 @@ class TelemetryDB:
             return
         self._txe_buf.append((tx_id, timestamp_ns, event_type, peer_id))
 
-    def compute_flows_for_tx(self, tx_id):
-        """Compute peer-to-peer flows from a completed transaction's events.
-        Uses events already in DB (flushed) or in the buffer."""
+    def compute_flows_for_tx(self, tx_id, tx_events):
+        """Compute peer-to-peer flows from a completed transaction's events, as
+        ws_server holds them in memory."""
         if not self._enabled:
             return
         try:
-            # Get events from DB
-            cur = self.conn.execute(
-                "SELECT timestamp_ns, event_type, peer_id FROM tx_events "
-                "WHERE tx_id = ? ORDER BY timestamp_ns",
-                (tx_id,)
-            )
-            events = list(cur.fetchall())
-
-            # Also check buffer for unflushed events
-            for txe in self._txe_buf:
-                if txe[0] == tx_id:
-                    events.append((txe[1], txe[2], txe[3]))
-            events.sort(key=lambda e: e[0])
+            events = sorted(
+                ((e["timestamp"], e["event_type"], e["peer_id"]) for e in tx_events),
+                key=lambda e: e[0])
 
             if len(events) < 2:
                 return
@@ -509,14 +499,15 @@ class TelemetryDB:
     def _buffers(self):
         return (self._event_buf, self._tx_buf, self._txe_buf, self._flow_buf,
                 self._getterm_buf, self._reach_ok_buf, self._reach_nf_buf,
-                self._check_buf)
+                self._stmt_buf)
 
     @property
     def durable(self):
-        """True when every row accepted so far has been written.
+        """True when no accepted row is still waiting to be written.
 
         The ingest position may only be saved while this holds: a restart
-        resumes there and never re-reads what lies before it.
+        resumes there and never re-reads what lies before it. Rows counted in
+        `rows_dropped` do not hold it back, or one bad row would do so forever.
         """
         return self._enabled and not any(self._buffers())
 
@@ -576,12 +567,12 @@ class TelemetryDB:
                   f"{health['rows_buffered']:,} rows buffered, "
                   f"{health['rows_dropped']:,} dropped since start", flush=True)
             raise
+        self._rows_dropped += refused
         if self._flush_failures:
             print(f"[db] flush succeeded after {self._flush_failures} failures; "
                   f"{self._rows_dropped:,} rows dropped since start", flush=True)
         self._flush_failures = 0
         self._retry_at = 0.0
-        self._rows_dropped += refused
 
     def _insert_rows(self, sql, rows):
         """Insert rows, skipping any that SQLite refuses for its content.
@@ -605,13 +596,16 @@ class TelemetryDB:
         self.conn.execute("RELEASE batch")
         return refused
 
-    def _write_buffers(self):
-        """Write and then clear the buffers. Returns the number of rows skipped."""
+    def _begin(self):
         if self.conn.in_transaction:
             # Left by a ROLLBACK that itself failed; BEGIN would fail forever.
             self.conn.execute("ROLLBACK")
-        refused = 0
         self.conn.execute("BEGIN")
+
+    def _write_buffers(self):
+        """Write and then clear the buffers. Returns the number of rows skipped."""
+        refused = 0
+        self._begin()
         try:
             if self._event_buf:
                 refused += self._insert_rows(
@@ -740,7 +734,7 @@ class TelemetryDB:
                     self._flow_buf,
                 )
 
-            for sql, params in self._check_buf:
+            for sql, params in self._stmt_buf:
                 refused += self._insert_rows(sql, [params])
 
             self.conn.execute("COMMIT")
@@ -1446,27 +1440,28 @@ class TelemetryDB:
             (key, str(value)),
         )
 
+    def _write_now(self, sql, params):
+        """Write one row at once, or keep it for the next flush if that fails."""
+        self._stmt_buf.append((sql, params))
+        self._try_flush()
+
+    def set_meta_or_retry(self, key, value):
+        """set_meta for a value taken from the log, which must not be lost."""
+        self._write_now(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            (key, str(value)),
+        )
+
     # ---- Network checks (freenet-core #4665) ----
     #
-    # Written at once: a few rows a night, so batching would only add a window in
-    # which a restart loses a night's verdict. They are buffered only while the
-    # database cannot be written.
-
-    def _write_check(self, sql, params):
-        if self._flush_failures:
-            self._check_buf.append((sql, params))
-            return
-        try:
-            self.conn.execute(sql, params)
-        except sqlite3.OperationalError as e:
-            print(f"[db] check result buffered: {e!r}", flush=True)
-            self._check_buf.append((sql, params))
+    # Flushed at once: a few rows a night, so batching would only add a window in
+    # which a restart loses a night's verdict.
 
     def insert_check_run(self, body):
         if not self._enabled:
             return
         try:
-            self._write_check(
+            self._write_now(
                 "INSERT OR REPLACE INTO check_runs (run_id, scenario, vantage, "
                 "timestamp_ns, duration_ms, verdict, ops_total, ops_failed, "
                 "software_version, conditions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1490,7 +1485,7 @@ class TelemetryDB:
         if not self._enabled:
             return
         try:
-            self._write_check(
+            self._write_now(
                 "INSERT INTO check_ops (run_id, scenario, vantage, timestamp_ns, op, "
                 "dimension, dimension_secs, contract_key, ok, latency_ms, bytes, "
                 "error, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1651,7 +1646,7 @@ class TelemetryDB:
                     hit_budget = True
                     break
                 deleted = 0
-                self.conn.execute("BEGIN")
+                self._begin()
                 try:
                     # events and flows carry an index on timestamp_ns, so their
                     # subquery seeks straight to the old rows and the outer
@@ -1712,7 +1707,7 @@ class TelemetryDB:
                     hit_budget = True
                     break
                 reach_deleted = 0
-                self.conn.execute("BEGIN")
+                self._begin()
                 try:
                     cur = self.conn.execute(
                         "DELETE FROM contract_reachability WHERE contract_key IN ("
