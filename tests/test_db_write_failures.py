@@ -270,7 +270,9 @@ def run_one_cleanup(srv):
 
 
 def test_cleanup_keeps_the_offset_until_rows_are_stored(live, monkeypatch):
-    live.TELEMETRY_LOG.write_text("x" * 100)
+    live.TELEMETRY_LOG.write_text("x" * 99 + "\n")
+    live.log_tail = live.open_log_tail()
+    live.log_tail.readline()
     live.db.set_meta("ingest_offset", "7")
     now = time.time_ns()
 

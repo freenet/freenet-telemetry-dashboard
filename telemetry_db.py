@@ -1441,6 +1441,20 @@ class TelemetryDB:
             (key, str(value)),
         )
 
+    def set_metas(self, values):
+        """Write several metadata values, all or none of them."""
+        self._begin()
+        try:
+            for key, value in values.items():
+                self.set_meta(key, value)
+            self.conn.execute("COMMIT")
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+
     def _write_now(self, sql, params):
         """Write one row at once, or keep it for the next flush if that fails."""
         self._stmt_buf.append((sql, params))

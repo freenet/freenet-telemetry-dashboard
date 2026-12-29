@@ -4,6 +4,9 @@
 client, so their size is bounded at ingest. The lifecycle list sent on connect
 is every ring peer plus a bounded top-up of off-ring peers.
 """
+import asyncio
+import time
+
 import orjson
 import pytest
 
@@ -323,6 +326,38 @@ def test_the_stale_sweep_spares_a_restored_peer_until_it_is_seen(srv):
     srv.lifecycle_snapshot(NOW + 60)
     srv.cleanup_stale_peers()
     assert "prod" not in srv.peer_lifecycle
+
+
+def test_the_first_cleanup_after_a_long_outage_spares_replayed_peers(
+        srv, tmp_path, monkeypatch):
+    # The same through the server's own startup and cleanup: saving the state
+    # after the replay must not count as having seen the peer live.
+    now = time.time_ns()
+    started(srv, "prod", ip="8.8.8.8")
+    srv.db.set_meta("peer_lifecycle", orjson.dumps(srv.lifecycle_snapshot(now)).decode())
+    restart(srv, None)
+    log = tmp_path / "logs.jsonl"
+    log.write_text('{"resourceLogs":[{"scopeLogs":[{"logRecords":[{}]}]}]}\n')
+    monkeypatch.setattr(srv, "TELEMETRY_LOG", log)
+    monkeypatch.setattr(srv, "CLEANUP_INTERVAL_SECONDS", 0.01)
+    monkeypatch.setattr(srv, "process_record", lambda record, store_history:
+                        seen(srv, "prod", "8.8.8.8", last_seen=0))
+    cleaned = []
+    monkeypatch.setattr(srv.db, "prune", lambda: cleaned.append(True))
+
+    async def start_and_clean_up():
+        await srv.load_initial_state()
+        assert "prod" in orjson.loads(srv.db.get_meta("peer_lifecycle"))
+        cleanup = asyncio.create_task(srv.periodic_cleanup())
+        async with asyncio.timeout(10):
+            while not cleaned:
+                await asyncio.sleep(0.01)
+        cleanup.cancel()
+
+    asyncio.run(start_and_clean_up())
+    assert "8.8.8.8" not in srv.peers  # the sweep did run
+    assert "prod" in srv.peer_lifecycle
+    assert "prod" in orjson.loads(srv.db.get_meta("peer_lifecycle"))
 
 
 def test_a_peer_dropped_as_stale_leaves_the_snapshot(srv):

@@ -10,6 +10,7 @@ import os
 import glob
 import time
 
+from atomic_write import atomic_write
 from net_util import PEER_PATTERN, canonical_peer_id, is_public_ip
 
 TELEMETRY_DIR = "/mnt/media/freenet-telemetry"
@@ -42,7 +43,7 @@ def process_file(filepath, lifecycle, peer_ips):
     count = 0
     events = 0
     # errors='replace': torn collector writes splice raw binary mid-line, and a
-    # strict decode would end the file there. See ws_server.py's tailer.
+    # strict decode would end the file there. See log_tail.py.
     with open(filepath, 'r', errors='replace') as f:
         for line in f:
             if not line.strip():
@@ -161,8 +162,8 @@ def main():
             entry.append(data["shutdown_time"])
         output.append(entry)
 
-    with open(OUTPUT_FILE, 'w') as f:
-        json.dump({"peers": output, "extracted_at": int(time.time())}, f)
+    atomic_write(OUTPUT_FILE, json.dumps(
+        {"peers": output, "extracted_at": int(time.time())}).encode())
 
     size_kb = os.path.getsize(OUTPUT_FILE) / 1024
     print(f"\nWrote {OUTPUT_FILE} ({size_kb:.1f}KB, {len(output)} peers)")

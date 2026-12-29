@@ -38,6 +38,9 @@ def srv(tmp_path):
     ws_server._future_skew_drops = 0
     ws_server._hosting_evictions_since_ns = None
     ws_server._durability_cache.update(ts=0.0, db=None, value=None)
+    ws_server.contract_states.clear()
+    ws_server.contract_propagation.clear()
+    ws_server.log_tail = None
 
     ws_server.op_stats["put"].update(requests=0, successes=0, latencies=[])
     ws_server.op_stats["get"].update(
@@ -64,6 +67,9 @@ def srv(tmp_path):
     finally:
         db.close()
         ws_server.db = old_db
+        if ws_server.log_tail is not None:
+            ws_server.log_tail.close()
+            ws_server.log_tail = None
 
 
 def make_record(event_type, ts, tx_id=None, peer="8.8.8.8", **body_fields):
