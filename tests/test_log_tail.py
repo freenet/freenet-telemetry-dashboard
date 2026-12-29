@@ -157,3 +157,22 @@ def test_rotated_files_past_the_age_limit_are_skipped(log):
     tail = LogTail(log, inode=inode, offset=2, max_age_s=3600)
     assert drain(tail) == ["c\n", "d\n"]
     assert tail.resumed
+
+
+def test_unread_counts_every_byte_after_the_position(log):
+    tail = LogTail(log.with_name("none-yet.jsonl"))
+    assert tail.unread() == 0
+
+    write(log, "a\nbb\n")
+    tail = LogTail(log)
+    assert tail.unread() == 5
+    tail.readline()
+    assert tail.unread() == 3
+    rotated = rename(log, 1)
+    assert tail.unread() == 3
+    write(log, "cccc\n")
+    assert tail.unread() == 8
+    rotated.unlink()  # still open here, but its size is not worth knowing
+    assert tail.unread() == 5
+    assert drain(tail) == ["bb\n", "cccc\n"]
+    assert tail.unread() == 0

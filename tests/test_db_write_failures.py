@@ -338,6 +338,19 @@ def test_cleanup_prunes_when_the_snapshots_fail_for_another_reason(live, prunes)
     assert prunes == [True]
 
 
+@pytest.mark.parametrize("code, locked", [
+    (sqlite3.SQLITE_BUSY, True),
+    (sqlite3.SQLITE_BUSY_SNAPSHOT, True),
+    (sqlite3.SQLITE_FULL, False),
+    (None, False),
+])
+def test_only_busy_codes_are_lock_errors(code, locked):
+    e = sqlite3.OperationalError("x")
+    if code is not None:
+        e.sqlite_errorcode = code
+    assert telemetry_db.is_lock_error(e) is locked
+
+
 def test_flows_do_not_depend_on_what_has_been_flushed(srv):
     """Flows come from the transaction in memory, so a large backlog costs
     nothing and events already in the database are still counted."""
@@ -374,10 +387,11 @@ def test_startup_replay_survives_a_lock_and_keeps_the_offset(live):
 
 
 def read_with_small_buffers(live, clock, monkeypatch, on_nap=lambda: None,
-                              reader="load_initial_state"):
+                              reader="load_initial_state", live_lag_bytes=0):
     """Read 30 events through 10-row buffers. Returns the seconds waited."""
     write_log(live.TELEMETRY_LOG, 30)
     monkeypatch.setattr(telemetry_db, "MAX_BUFFERED_ROWS", 10)
+    monkeypatch.setattr(live, "LIVE_LAG_BYTES", live_lag_bytes)
     live.db._FLUSH_SIZE = 2
     start = clock.now
 
@@ -436,6 +450,16 @@ def test_tailer_wait_is_bounded(live, clock, monkeypatch):
     lock = Lock(live.db.db_path)
     waited = read_with_small_buffers(live, clock, monkeypatch, reader="tail_log")
     assert waited == live.DB_WAIT_SECONDS
+    assert live.log_tail.offset == live.TELEMETRY_LOG.stat().st_size
+    lock.release()
+
+
+def test_tailer_does_not_wait_at_the_live_rate(live, clock, monkeypatch):
+    """Nothing is gained: the unread lines go into the same buffers later, and
+    clients would see the dashboard stand still."""
+    lock = Lock(live.db.db_path)
+    assert read_with_small_buffers(live, clock, monkeypatch, reader="tail_log",
+                                   live_lag_bytes=10**6) == 0
     assert live.log_tail.offset == live.TELEMETRY_LOG.stat().st_size
     lock.release()
 

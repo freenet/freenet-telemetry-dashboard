@@ -3696,6 +3696,11 @@ def save_restart_state():
 # carries on and lets the oldest unwritten rows go.
 DB_WAIT_SECONDS = 300
 
+# A reader with no more than this left to read counts as live. It is under three
+# minutes of log at the 195 kB/s seen in December 2026, about 18,000 events, so
+# it fits in the half of the write buffers that is free when db.backlogged is set.
+LIVE_LAG_BYTES = 32_000_000
+
 _db_wait_deadline = None  # time.monotonic(); None while there is no backlog
 
 
@@ -3703,11 +3708,14 @@ async def wait_for_db():
     """Hold up a reader of the log while the DB is behind, within limits.
 
     A backlog in the log is read much faster than live ingest, so it could
-    overflow the write buffers within one retry delay. The replay and tail_log()
-    share one deadline per outage.
+    overflow the write buffers within one retry delay. At the live rate waiting
+    would gain nothing and stop the updates to clients. The replay and
+    tail_log() share one deadline per outage.
     """
     global _db_wait_deadline
     while db.backlogged:
+        if log_tail.unread() <= LIVE_LAG_BYTES:
+            return
         db._try_flush()
         if not db.backlogged:
             break
