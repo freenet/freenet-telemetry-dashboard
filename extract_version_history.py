@@ -8,49 +8,32 @@ suitable for the dashboard to build version rollout timeseries.
 import json
 import os
 import glob
-import re
 import time
+
+from net_util import PEER_PATTERN, canonical_peer_id, is_public_ip
 
 TELEMETRY_DIR = "/mnt/media/freenet-telemetry"
 OUTPUT_FILE = "/var/www/freenet-dashboard/version_history.json"
 
-PEER_PATTERN = re.compile(r'(\w+)@(\d+\.\d+\.\d+\.\d+):(\d+)\s*\(@\s*([\d.]+)\)')
+def find_peer_ip(peer_id, body, known_ip):
+    """The IP to remember for a peer, given one more event it reported.
 
-
-def parse_peer_ip(peer_str):
-    """Extract IP from a peer string like 'abc123@1.2.3.4:5678 (@ 0.5)'."""
-    if not peer_str:
-        return None
-    match = PEER_PATTERN.search(peer_str)
-    return match.group(2) if match else None
-
-
-def canonical_peer_id(raw):
-    """Extract the stable bare ID from an attrs `peer_id` string.
-
-    The telemetry `peer_id` attribute is the peer's Display-formatted
-    self-descriptor, "ID@IP:PORT (@ LOC)", where IP:PORT is whatever the
-    peer believes its own local address is AT THE MOMENT of that event
-    (e.g. 127.0.0.1/0.0.0.0 at startup, before it learns its public
-    address). That suffix is not stable across events for the same peer,
-    so using the raw string as a dict key fragments one peer into many
-    never-matching keys — mirrors ws_server.canonical_peer_id.
+    The first address seen is kept until a public one turns up: peers behind
+    NAT report a private bind address first. Only an address given for the
+    peer's own ID may replace it, because `target` is often some other peer and
+    a CI node must not inherit a gateway's public address.
     """
-    if not raw:
-        return raw
-    match = PEER_PATTERN.search(raw)
-    return match.group(1) if match else raw
-
-
-def is_public_ip(ip):
-    """Check if IP is a public (non-test) address. Mirrors ws_server.is_public_ip."""
-    if not ip:
-        return False
-    if ip.startswith("127.") or ip.startswith("172.") or ip.startswith("10.") or ip.startswith("192.168."):
-        return False
-    if ip.startswith("0.") or ip == "localhost":
-        return False
-    return True
+    for field in ("this_peer", "requester", "target"):
+        value = body.get(field)
+        match = PEER_PATTERN.search(value) if isinstance(value, str) else None
+        if not match:
+            continue
+        ip = match.group(2)
+        if known_ip is None:
+            known_ip = ip
+        elif match.group(1) == peer_id and is_public_ip(ip):
+            return ip
+    return known_ip
 
 
 def process_file(filepath, lifecycle, peer_ips):
@@ -64,7 +47,9 @@ def process_file(filepath, lifecycle, peer_ips):
     """
     count = 0
     events = 0
-    with open(filepath, 'r') as f:
+    # errors='replace': torn collector writes splice raw binary mid-line, and a
+    # strict decode would end the file there. See ws_server.py's tailer.
+    with open(filepath, 'r', errors='replace') as f:
         for line in f:
             if not line.strip():
                 continue
@@ -95,12 +80,10 @@ def process_file(filepath, lifecycle, peer_ips):
                                     except:
                                         pass
 
-                            if peer_id and peer_id not in peer_ips:
-                                for field in ("this_peer", "requester", "target"):
-                                    ip = parse_peer_ip(body.get(field, ""))
-                                    if ip:
-                                        peer_ips[peer_id] = ip
-                                        break
+                            if peer_id and not is_public_ip(peer_ips.get(peer_id)):
+                                ip = find_peer_ip(peer_id, body, peer_ips.get(peer_id))
+                                if ip:
+                                    peer_ips[peer_id] = ip
 
                             event_type = attrs.get("event_type", "")
                             if event_type not in ("peer_startup", "peer_shutdown"):

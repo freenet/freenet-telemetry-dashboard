@@ -10,7 +10,6 @@ real-time and resumes from stored offset on restart.
 Usage: ./venv/bin/python3 backfill_db.py
 """
 
-import re
 import sqlite3
 import sys
 import time
@@ -19,7 +18,8 @@ from pathlib import Path
 import orjson
 
 import ws_server
-from telemetry_db import SCHEMA_TABLES
+from net_util import addr_host, is_public_ip
+from telemetry_db import SCHEMA_INDEXES, SCHEMA_TABLES
 
 TELEMETRY_LOG = Path("/mnt/media/freenet-telemetry/logs.jsonl")
 DB_PATH = "/var/www/freenet-dashboard/telemetry.db"
@@ -57,40 +57,12 @@ TX_START_EVENTS = set(ws_server.TX_START_EVENTS)
 TX_TERMINAL_EVENTS = {k: v[1] for k, v in ws_server.TX_TERMINAL_EVENTS.items()}
 outcome_wins = ws_server.outcome_wins
 
-PEER_PATTERN = re.compile(r'(\w+)@(\d+\.\d+\.\d+\.\d+):(\d+)\s*\(@\s*([\d.]+)\)')
-
-
 # Reused rather than duplicated so a backfill rebuild produces the SAME
 # peer-IDs as live ws_server output — a local copy would drift the moment
 # ws_server's salted hashing changed (see peer_id_salt() in ws_server.py).
 anonymize_ip = ws_server.anonymize_ip
 ip_hash = ws_server.ip_hash
-
-
-def is_public_ip(ip):
-    parts = ip.split(".")
-    if len(parts) != 4:
-        return False
-    first = int(parts[0])
-    second = int(parts[1])
-    if first == 10:
-        return False
-    if first == 172 and 16 <= second <= 31:
-        return False
-    if first == 192 and second == 168:
-        return False
-    if first == 127:
-        return False
-    return True
-
-
-def parse_peer_string(peer_str):
-    if not peer_str:
-        return None, None, None
-    match = PEER_PATTERN.search(peer_str)
-    if match:
-        return match.group(1), match.group(2), float(match.group(4))
-    return None, None, None
+parse_peer_string = ws_server.parse_peer_string
 
 
 def classify_op(event_type):
@@ -218,6 +190,11 @@ def main():
                                 if other_ip:
                                     break
 
+                        # Private addresses are CI/test nodes or NAT binds.
+                        # Drop them here so nothing below can store one.
+                        this_ip = this_ip if is_public_ip(this_ip) else None
+                        other_ip = other_ip if is_public_ip(other_ip) else None
+
                         # Determine display peer
                         display_ip = this_ip or other_ip
                         if not display_ip:
@@ -225,7 +202,7 @@ def main():
                             for af in ["this_peer_addr", "from_peer_addr", "peer_addr"]:
                                 addr = body.get(af, "")
                                 if addr and ":" in addr:
-                                    ip = addr.split(":")[0]
+                                    ip = addr_host(addr)
                                     if is_public_ip(ip):
                                         display_ip = ip
                                         break
@@ -247,9 +224,9 @@ def main():
                             "peer_id": peer_id,
                             "peer_ip_hash": ip_hash(display_ip),
                         }
-                        if this_ip and is_public_ip(this_ip):
+                        if this_ip:
                             event["from_peer"] = anonymize_ip(this_ip)
-                        if other_ip and is_public_ip(other_ip):
+                        if other_ip:
                             event["to_peer"] = anonymize_ip(other_ip)
                         if contract_key:
                             event["contract"] = contract_key[:12] + "..."
@@ -413,14 +390,8 @@ def main():
 
     # Create indexes
     print("  Creating indexes...")
-    conn.executescript("""
-        CREATE INDEX IF NOT EXISTS idx_events_ts ON events(timestamp_ns);
-        CREATE INDEX IF NOT EXISTS idx_events_tx ON events(tx_id) WHERE tx_id IS NOT NULL;
-        CREATE INDEX IF NOT EXISTS idx_tx_start ON transactions(start_ns);
-        CREATE INDEX IF NOT EXISTS idx_txe_txid ON tx_events(tx_id);
-        CREATE INDEX IF NOT EXISTS idx_flows_ts ON flows(timestamp_ns);
-        CREATE INDEX IF NOT EXISTS idx_flows_tx ON flows(tx_id) WHERE tx_id IS NOT NULL;
-    """)
+    for stmt in SCHEMA_INDEXES:
+        conn.execute(stmt)
 
     # Store offset
     conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)", ("ingest_offset", str(final_offset)))
