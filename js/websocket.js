@@ -407,12 +407,10 @@ function handleMessage(data, callbacks) {
         const removedConns = data.connections || [];
 
         // Connections also expire on their own, between peers that remain.
-        if (removedConns.length > 0) {
-            removeConnections(removedConns);
-            if (removedAnonIds.size === 0) callbacks.updateView();
-        }
+        removeConnections(removedConns);
 
-        if (removedAnonIds.size > 0) {
+        // Raw IDs can come alone: such a peer never had a place on the map.
+        if (removedAnonIds.size > 0 || removedPeerIds.size > 0) {
             // Remove peers from initialStatePeers
             state.initialStatePeers = state.initialStatePeers.filter(
                 p => !removedAnonIds.has(p.id)
@@ -467,9 +465,9 @@ function handleMessage(data, callbacks) {
             }
 
             console.log(`Removed ${removedAnonIds.size} stale peers, ${removedConns.length} connections`);
-
-            callbacks.updateView();
         }
+
+        callbacks.updateView();
 
     } else if (data.type === 'flows_result') {
         // Server-side pre-computed flows for replay animation

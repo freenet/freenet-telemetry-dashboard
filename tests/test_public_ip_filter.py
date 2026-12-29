@@ -202,14 +202,16 @@ def test_a_silent_peer_known_only_by_its_attribute_stops_counting_as_live(srv):
         srv.process_record(peer_record(now - 2 * limit, "disconnect", attr, from_peer_addr="1.1.1.1:1"))
         # Any later event counts, also one that names no address.
         srv.process_record(peer_record(last_heard, "router_snapshot", pid))
+    # Its first event counts too.
+    srv.process_record(peer_record(now, "peer_startup", "New@1.1.1.1:31337 (@ 0.1)", version="1"))
     assert srv.peers == {}
-    assert srv.get_network_state()["peer_lifecycle"]["active_count"] == 2
+    assert srv.get_network_state()["peer_lifecycle"]["active_count"] == 3
 
     removed_peers, removed_connections, gone = srv.cleanup_stale_peers()
     assert (removed_peers, removed_connections, gone) == ([], [], {"Gone"})
-    assert srv.get_network_state()["peer_lifecycle"]["active_count"] == 1
-    assert set(srv.attrs_peer_id_to_ip) == set(srv.attrs_peer_last_heard) == {"Here"}
-    assert set(srv.peer_lifecycle) == {"Here"}
+    assert srv.get_network_state()["peer_lifecycle"]["active_count"] == 2
+    assert set(srv.attrs_peer_id_to_ip) == set(srv.attrs_peer_last_heard) == {"Here", "New"}
+    assert set(srv.peer_lifecycle) == {"Here", "New"}
 
 
 def test_a_peers_own_public_address_is_remembered(resources):

@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import orjson
 import pytest
 
+from test_public_ip_filter import peer_record
+
 NODE = shutil.which("node")
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -53,8 +55,19 @@ send({ type: 'peers_removed', peers: [], peer_ids: [], connections: [['b', 'a']]
 assert.equal(shown(), 'cd', 'expired between peers that remain');
 assert.equal(draws, 1);
 assert.equal(state.initialStatePeers.length, 4);
-send({ type: 'peers_removed', peers: ['d'], peer_ids: [], connections: [['c', 'd']] });
-assert.equal(shown(), '');
+send(event({ connection: ['a', 'b'] }));
+send(event({ connection: ['b', 'c'] }));
+send({ type: 'peers_removed', peers: ['d'], peer_ids: [], connections: [['c', 'd'], ['a', 'b']] });
+assert.equal(shown(), 'bc', 'a peer left and another connection expired');
+assert.equal(draws, 1);
+
+// A peer that was never on the map is named only by its raw ID.
+state.contractData = { k: { subscribers: ['a'], peer_states: [{ peer_id: 'Gone' }, { peer_id: 'Here' }] } };
+state.contractStates = { k: { Gone: {}, Here: {} } };
+send({ type: 'peers_removed', peers: [], peer_ids: ['Gone'], connections: [] });
+assert.deepEqual(state.contractData.k.peer_states, [{ peer_id: 'Here' }]);
+assert.deepEqual(state.contractStates, { k: { Here: {} } });
+assert.equal(shown(), 'bc');
 assert.equal(draws, 1);
 assert.equal(errors, 0);
 """
@@ -69,13 +82,8 @@ def test_the_browser_applies_connection_changes():
     assert proc.returncode == 0, proc.stderr
 
 
-def test_expired_connections_are_sent_to_open_browsers(srv, tmp_path, monkeypatch):
-    now = time.time_ns()
-    old, fresh = frozenset({"8.8.8.8", "9.9.9.9"}), frozenset({"8.8.8.8", "1.1.1.1"})
-    srv.connections.update({old: now - srv.CONNECTION_TTL_NS - 10**9, fresh: now})
-    for ip, others in (("8.8.8.8", {"9.9.9.9", "1.1.1.1"}), ("9.9.9.9", {"8.8.8.8"})):
-        srv.peers[ip] = {"id": srv.anonymize_ip(ip), "last_seen": now, "connections": others}
-
+def removal_message(srv, tmp_path, monkeypatch):
+    """What one round of periodic_cleanup() sends to an open browser."""
     sent = []
     client = SimpleNamespace(enqueue=sent.append, dropped_count=0,
                              queue=SimpleNamespace(qsize=lambda: 0))
@@ -89,9 +97,38 @@ def test_expired_connections_are_sent_to_open_browsers(srv, tmp_path, monkeypatc
             await asyncio.sleep(0.01)
         task.cancel()
 
-    asyncio.run(asyncio.wait_for(run_until_sent(), 10))
+    asyncio.run(asyncio.wait_for(run_until_sent(), 5))
     msg = orjson.loads(sent[0])
-    assert (msg["type"], msg["peers"], msg["peer_ids"]) == ("peers_removed", [], [])
+    assert msg["type"] == "peers_removed"
+    return msg
+
+
+def test_silent_peers_off_the_map_are_sent_to_open_browsers(srv, tmp_path, monkeypatch):
+    srv.attrs_peer_id_to_ip["Gone"] = "8.8.8.8"
+    msg = removal_message(srv, tmp_path, monkeypatch)
+    assert (msg["peers"], msg["peer_ids"], msg["connections"]) == ([], ["Gone"], [])
+
+
+def test_peers_sharing_an_address_get_no_connection(srv):
+    """Both ends would be the same dot, and its expiry was never announced."""
+    now = time.time_ns()
+    a, b = "A@8.8.8.8:31337 (@ 0.1)", "B@8.8.8.8:31338 (@ 0.2)"
+    msg = srv.process_record(
+        peer_record(now, "connect_connected", a, this_peer=a, connected_peer=b), store_history=False)
+    assert msg and "connection" not in msg
+    assert srv.connections == {}
+    assert srv.peers["8.8.8.8"]["connections"] == set()
+
+
+def test_expired_connections_are_sent_to_open_browsers(srv, tmp_path, monkeypatch):
+    now = time.time_ns()
+    old, fresh = frozenset({"8.8.8.8", "9.9.9.9"}), frozenset({"8.8.8.8", "1.1.1.1"})
+    srv.connections.update({old: now - srv.CONNECTION_TTL_NS - 10**9, fresh: now})
+    for ip, others in (("8.8.8.8", {"9.9.9.9", "1.1.1.1"}), ("9.9.9.9", {"8.8.8.8"})):
+        srv.peers[ip] = {"id": srv.anonymize_ip(ip), "last_seen": now, "connections": others}
+
+    msg = removal_message(srv, tmp_path, monkeypatch)
+    assert (msg["peers"], msg["peer_ids"]) == ([], [])
     (pair,) = msg["connections"]
     assert set(pair) == {srv.anonymize_ip("8.8.8.8"), srv.anonymize_ip("9.9.9.9")}
     assert set(srv.connections) == {fresh}

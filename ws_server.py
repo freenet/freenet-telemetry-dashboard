@@ -2815,7 +2815,8 @@ def process_record(record, store_history=True):
             cc = body.get("connection_count")
             if isinstance(cc, int) and not isinstance(cc, bool) and cc >= 0:
                 peers[this_ip]["claimed_count"] = cc
-        if is_public_ip(this_ip) and is_public_ip(other_ip):
+        # Two peers behind one public IP are one dot on the map: no line to draw.
+        if this_ip != other_ip and is_public_ip(this_ip) and is_public_ip(other_ip):
             conn = frozenset({this_ip, other_ip})
             # Always refresh the edge timestamp on observation, not just on
             # first sight.  The topology assembly sorts by this timestamp and
@@ -3596,15 +3597,15 @@ async def periodic_cleanup():
             cleanup_stale_propagation()
 
             # Prune connections older than TTL. Browsers add new connections as
-            # they arrive, so they must be told about these too, or an open map
-            # would only ever gain lines.
+            # they arrive, so they must be told about these too, or old lines
+            # would pile up on an open map.
             expired_conns = prune_expired_connections(time.time_ns())
             removed_connections += expired_conns
             if expired_conns:
                 print(f"[cleanup] Pruned {len(expired_conns)} expired connections (TTL={CONNECTION_TTL_NS // 10**9}s)")
 
             # Broadcast removals to connected clients so they update in real-time
-            if clients and (removed_peers or removed_connections):
+            if clients and (removed_peers or removed_connections or stale_peer_ids):
                 anon_ids = [peer_id for peer_id, _ip in removed_peers]
                 removal_msg = json_encode({
                     "type": "peers_removed",
