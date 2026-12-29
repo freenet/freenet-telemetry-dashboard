@@ -5,6 +5,7 @@ next restart, while the cleanup loop kept moving `ingest_offset` forward, so
 the restart then skipped everything that had not been stored.
 """
 import asyncio
+import contextlib
 import sqlite3
 import time
 
@@ -307,6 +308,36 @@ def test_cleanup_meets_a_lock_only_once_per_round(live, monkeypatch):
     assert {"peer_lifecycle", "hosting_evictions"} <= set(calls)
 
 
+@pytest.fixture
+def prunes(live, monkeypatch):
+    """One entry per prune() call."""
+    calls = []
+    monkeypatch.setattr(live.db, "prune", lambda: calls.append(True))
+    return calls
+
+
+@pytest.mark.parametrize("rows_waiting", [True, False])
+def test_cleanup_does_not_prune_while_the_db_is_locked(live, prunes, rows_waiting):
+    """prune() would block for the busy_timeout a second time. Without rows to
+    flush, only the snapshots meet the lock, and db_write_ok stays true."""
+    if rows_waiting:
+        add_event(live.db, time.time_ns())
+    lock = Lock(live.db.db_path)
+    run_one_cleanup(live)
+    assert live.db.write_health()["db_write_ok"] is not rows_waiting
+    assert prunes == []
+    lock.release()
+    run_one_cleanup(live)
+    assert prunes == [True]
+
+
+def test_cleanup_prunes_when_the_snapshots_fail_for_another_reason(live, prunes):
+    """Such a failure can last, and the database would grow without limit."""
+    live.db.conn.execute("ALTER TABLE meta RENAME TO meta_gone")
+    run_one_cleanup(live)
+    assert prunes == [True]
+
+
 def test_flows_do_not_depend_on_what_has_been_flushed(srv):
     """Flows come from the transaction in memory, so a large backlog costs
     nothing and events already in the database are still counted."""
@@ -342,20 +373,24 @@ def test_startup_replay_survives_a_lock_and_keeps_the_offset(live):
     assert len(stored(live.db)) == 3
 
 
-def replay_with_small_buffers(live, clock, monkeypatch, on_nap=lambda: None):
-    """Replay 30 events through 10-row buffers. Returns the seconds waited."""
+def read_with_small_buffers(live, clock, monkeypatch, on_nap=lambda: None,
+                              reader="load_initial_state"):
+    """Read 30 events through 10-row buffers. Returns the seconds waited."""
     write_log(live.TELEMETRY_LOG, 30)
     monkeypatch.setattr(telemetry_db, "MAX_BUFFERED_ROWS", 10)
     live.db._FLUSH_SIZE = 2
     start = clock.now
 
     async def nap(seconds):
+        if seconds == 0.1:  # tail_log() has reached the end of the log
+            raise asyncio.CancelledError
         clock.now += seconds
         on_nap()
 
     with monkeypatch.context() as mp:
         mp.setattr(live.asyncio, "sleep", nap)
-        asyncio.run(live.load_initial_state())
+        with contextlib.suppress(asyncio.CancelledError):
+            asyncio.run(getattr(live, reader)())
     return clock.now - start
 
 
@@ -371,11 +406,49 @@ def test_startup_replay_waits_instead_of_dropping_rows(live, clock, monkeypatch)
             lock.release()
             lock = None
 
-    waited = replay_with_small_buffers(live, clock, monkeypatch, on_nap)
+    waited = read_with_small_buffers(live, clock, monkeypatch, on_nap)
     assert 100 <= waited <= 160
     assert len(stored(live.db)) == 30
     assert live.db.write_health()["rows_dropped"] == 0
     assert live.db.get_meta("ingest_offset") == str(live.TELEMETRY_LOG.stat().st_size)
+
+
+def test_tailer_waits_instead_of_dropping_rows(live, clock, monkeypatch):
+    """After a long replay the tailer reads a backlog just as fast."""
+    lock = Lock(live.db.db_path)
+    freed_at = clock.now + 100
+
+    def on_nap():
+        nonlocal lock
+        if lock and clock.now >= freed_at:
+            lock.release()
+            lock = None
+
+    waited = read_with_small_buffers(live, clock, monkeypatch, on_nap, "tail_log")
+    assert 100 <= waited <= 160
+    live.db.flush()
+    assert len(stored(live.db)) == 30
+    assert live.db.write_health()["rows_dropped"] == 0
+
+
+def test_tailer_wait_is_bounded(live, clock, monkeypatch):
+    """Clients must not see a standstill for as long as the lock lasts."""
+    lock = Lock(live.db.db_path)
+    waited = read_with_small_buffers(live, clock, monkeypatch, reader="tail_log")
+    assert waited == live.DB_WAIT_SECONDS
+    assert live.log_tail.offset == live.TELEMETRY_LOG.stat().st_size
+    lock.release()
+
+
+def test_tailer_does_not_repeat_a_wait_the_replay_gave_up(live, clock, monkeypatch):
+    lock = Lock(live.db.db_path)
+    assert read_with_small_buffers(live, clock, monkeypatch) == live.DB_WAIT_SECONDS
+    live.log_tail.close()
+    live.log_tail = None  # nothing is stored, so the tailer reads it all again
+    waited = read_with_small_buffers(live, clock, monkeypatch, reader="tail_log")
+    assert waited == 0
+    assert live.log_tail.offset == live.TELEMETRY_LOG.stat().st_size
+    lock.release()
 
 
 def test_startup_wait_limit_applies_to_each_outage(live, clock, monkeypatch):
@@ -396,8 +469,8 @@ def test_startup_wait_limit_applies_to_each_outage(live, clock, monkeypatch):
             lock, outages, freed_at = Lock(live.db.db_path), 2, clock.now + 200
 
     monkeypatch.setattr(live.db, "flush", flush_then_lock_again)
-    waited = replay_with_small_buffers(live, clock, monkeypatch, on_nap)
-    assert outages == 2 and waited > live.REPLAY_DB_WAIT_SECONDS
+    waited = read_with_small_buffers(live, clock, monkeypatch, on_nap)
+    assert outages == 2 and waited > live.DB_WAIT_SECONDS
     assert live.db.write_health()["rows_dropped"] == 0
     assert len(stored(live.db)) == 30
 
@@ -406,8 +479,8 @@ def test_startup_gives_up_waiting_and_recovers_later(live, clock, monkeypatch):
     """The accepted result of a long outage: the oldest rows are lost and
     counted, and the offset moves on once the rest is stored."""
     lock = Lock(live.db.db_path)
-    waited = replay_with_small_buffers(live, clock, monkeypatch)
-    assert waited == live.REPLAY_DB_WAIT_SECONDS
+    waited = read_with_small_buffers(live, clock, monkeypatch)
+    assert waited == live.DB_WAIT_SECONDS
     health = live.db.write_health()
     assert health["db_write_ok"] is False
     assert health["rows_dropped"] == 60  # 20 each of events, tx_events, transactions

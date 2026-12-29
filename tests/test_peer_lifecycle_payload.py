@@ -360,6 +360,54 @@ def test_the_first_cleanup_after_a_long_outage_spares_replayed_peers(
     assert "prod" in orjson.loads(srv.db.get_meta("peer_lifecycle"))
 
 
+def replay(srv, tmp_path, monkeypatch, *records):
+    """Start the server on a log holding these (long past) records."""
+    log = tmp_path / "logs.jsonl"
+    log.write_bytes(b"".join(
+        orjson.dumps({"resourceLogs": [{"scopeLogs": [{"logRecords": [r]}]}]}) + b"\n"
+        for r in records))
+    monkeypatch.setattr(srv, "TELEMETRY_LOG", log)
+    monkeypatch.setattr(srv, "resolve_gateways", lambda: None)
+    asyncio.run(srv.load_initial_state())
+    assert "8.8.8.8" in srv.peers
+
+
+SEEN_ON_RING = {"this_peer": "new@8.8.8.8:31337 (@ 0.5)"}
+
+
+@pytest.mark.parametrize("db_writable", [True, False])
+def test_the_first_sweep_spares_a_peer_first_read_in_the_replay(
+        srv, tmp_path, monkeypatch, db_writable):
+    # It started during the outage, so no snapshot holds it.
+    def locked():
+        raise RuntimeError("database is locked")
+
+    with monkeypatch.context() as mp:
+        if not db_writable:
+            mp.setattr(srv.db, "flush", locked)
+        replay(srv, tmp_path, monkeypatch,
+               startup_record("new", os="linux"), event_record("new", **SEEN_ON_RING))
+
+    srv.cleanup_stale_peers()
+    assert "8.8.8.8" not in srv.peers  # the sweep did run
+    assert srv.peer_lifecycle["new"]["os"] == "linux"
+
+    # If it never comes back, it goes the way of a restored peer.
+    now = time.time_ns()
+    assert set(srv.lifecycle_snapshot(now)) == {"new"}
+    assert srv.lifecycle_snapshot(now + srv.LIFECYCLE_SNAPSHOT_MAX_AGE_NS + 1) == {}
+    assert srv.peer_lifecycle == {}
+    assert srv._lifecycle_awaiting_return == set()
+
+
+def test_the_first_sweep_drops_a_peer_that_shut_down_in_the_replay(
+        srv, tmp_path, monkeypatch):
+    replay(srv, tmp_path, monkeypatch, startup_record("new"),
+           event_record("new", **SEEN_ON_RING), shutdown_record("new"))
+    srv.cleanup_stale_peers()
+    assert srv.peer_lifecycle == {}
+
+
 def test_a_peer_dropped_as_stale_leaves_the_snapshot(srv):
     started(srv, "prod", ip="8.8.8.8")
     assert set(srv.lifecycle_snapshot(NOW)) == {"prod"}

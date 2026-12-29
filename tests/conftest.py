@@ -41,6 +41,7 @@ def srv(tmp_path):
     ws_server.contract_states.clear()
     ws_server.contract_propagation.clear()
     ws_server.log_tail = None
+    ws_server._db_wait_deadline = None
 
     ws_server.op_stats["put"].update(requests=0, successes=0, latencies=[])
     ws_server.op_stats["get"].update(

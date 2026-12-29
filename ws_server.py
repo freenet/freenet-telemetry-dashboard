@@ -23,7 +23,7 @@ from atomic_write import atomic_write
 from log_tail import LogTail
 from net_util import PEER_PATTERN, addr_host, canonical_peer_id, is_public_ip
 from opt_in import GatewayJoins, opt_in_since_ns, resolve_gateways
-from telemetry_db import TelemetryDB
+from telemetry_db import TelemetryDB, is_lock_error
 from collections import deque
 
 import orjson
@@ -1478,23 +1478,39 @@ LIFECYCLE_SNAPSHOT_MAX_AGE_NS = 24 * 60 * 60 * 1_000_000_000
 # peer_id -> when the peer was last confirmed at a public IP
 _lifecycle_confirmed_ns = {}
 
-# Restored peers not yet seen since the restart. After a long outage the
-# replayed log carries old timestamps, so the first stale sweep would discard
-# peers that are in fact still running; cleanup_stale_peers leaves these alone.
+# Peers restored or replayed at the restart and not yet seen since. After a long
+# outage the replayed log carries old timestamps, so the first stale sweep would
+# discard peers that are in fact still running; cleanup_stale_peers leaves these
+# alone.
 _lifecycle_awaiting_return = set()
 
 
-def lifecycle_snapshot(now_ns, after_replay=False):
-    """The lifecycle records worth carrying across a restart.
+def _confirmed_lifecycle_pids():
+    """The peers with a lifecycle record that are known at a public IP."""
+    return [pid for pid, ip in attrs_peer_id_to_ip.items()
+            if pid in peer_lifecycle and is_public_ip(ip)]
 
-    Right after the replay, peers seen in it still await their return: the
-    first stale sweep is yet to come.
+
+def await_return_of_replayed_peers(now_ns):
+    """Call after the replay: being seen in it does not count as having returned.
+
+    The first stale sweep is yet to come. A peer that shut down is not expected
+    back, so the sweep may have it.
     """
-    for pid, ip in attrs_peer_id_to_ip.items():
-        if pid in peer_lifecycle and is_public_ip(ip):
+    for pid in _confirmed_lifecycle_pids():
+        if peer_lifecycle[pid].get("shutdown_time") is None:
+            # Without this time lifecycle_snapshot() would never let it expire.
             _lifecycle_confirmed_ns[pid] = now_ns
-            if not after_replay:
-                _lifecycle_awaiting_return.discard(pid)
+            _lifecycle_awaiting_return.add(pid)
+        else:
+            _lifecycle_awaiting_return.discard(pid)
+
+
+def lifecycle_snapshot(now_ns):
+    """The lifecycle records worth carrying across a restart."""
+    for pid in _confirmed_lifecycle_pids():
+        _lifecycle_confirmed_ns[pid] = now_ns
+        _lifecycle_awaiting_return.discard(pid)
 
     snapshot = {}
     for pid, confirmed_ns in list(_lifecycle_confirmed_ns.items()):
@@ -3601,12 +3617,15 @@ async def periodic_cleanup():
             print(f"[cleanup] Error during periodic cleanup: {e}")
 
         # On its own so that a failure above cannot stop it.
+        locked = False
         try:
             save_restart_state()
         except Exception as e:
+            locked = is_lock_error(e)
             print(f"[cleanup] Error saving restart state: {e}")
-        # While writes fail, prune() would block for the busy_timeout again.
-        if db.write_health()["db_write_ok"]:
+        # While writes fail, prune() would block for the busy_timeout again. Any
+        # other error must not stop it, or the database grows without limit.
+        if db.write_health()["db_write_ok"] and not locked:
             db.prune()
 
 
@@ -3634,7 +3653,7 @@ def open_log_tail():
     )
 
 
-def save_restart_state(after_replay=False):
+def save_restart_state():
     """Store what a restart needs: the in-memory snapshots and where to resume.
 
     A restart loads the snapshots and replays the log from the position, so
@@ -3659,7 +3678,7 @@ def save_restart_state(after_replay=False):
     # These two are written even when empty, so that a stored snapshot cannot
     # outlive its peers.
     state = {
-        "peer_lifecycle": lifecycle_snapshot(now_ns, after_replay),
+        "peer_lifecycle": lifecycle_snapshot(now_ns),
         "hosting_evictions": hosting_evictions_snapshot(now_ns),
     }
     if contract_states:
@@ -3673,6 +3692,33 @@ def save_restart_state(after_replay=False):
     db.set_metas(metas)
 
 
+# How long reading the log waits for a database that cannot be written before it
+# carries on and lets the oldest unwritten rows go.
+DB_WAIT_SECONDS = 300
+
+_db_wait_deadline = None  # time.monotonic(); None while there is no backlog
+
+
+async def wait_for_db():
+    """Hold up a reader of the log while the DB is behind, within limits.
+
+    A backlog in the log is read much faster than live ingest, so it could
+    overflow the write buffers within one retry delay. The replay and tail_log()
+    share one deadline per outage.
+    """
+    global _db_wait_deadline
+    while db.backlogged:
+        db._try_flush()
+        if not db.backlogged:
+            break
+        if _db_wait_deadline is None:
+            _db_wait_deadline = time.monotonic() + DB_WAIT_SECONDS
+        if time.monotonic() >= _db_wait_deadline:
+            return
+        await asyncio.sleep(0.5)
+    _db_wait_deadline = None
+
+
 async def tail_log():
     """Tail the telemetry log and broadcast new events."""
     global log_tail
@@ -3681,6 +3727,7 @@ async def tail_log():
     print(f"Tailing {TELEMETRY_LOG} (inode {log_tail.inode}, offset {log_tail.offset})")
 
     while True:
+        await wait_for_db()
         line = log_tail.readline()
         if line is None:
             await asyncio.sleep(0.1)
@@ -3954,11 +4001,6 @@ async def handle_client(websocket):
         print(f"Client disconnected ({client_ip_hash or 'unknown'}){suffix}. Total: {len(clients)}")
 
 
-# How long the startup replay waits for a database that cannot be written before
-# it carries on and lets the oldest unwritten rows go.
-REPLAY_DB_WAIT_SECONDS = 300
-
-
 async def load_initial_state():
     """Load existing telemetry to build initial network state.
 
@@ -4037,21 +4079,8 @@ async def load_initial_state():
     memory_cutoff = now_ns - MAX_HISTORY_AGE_NS
     has_db = log_tail.resumed
 
-    db_wait_deadline = None
     while not (log_tail.inode == end_inode and log_tail.offset >= end_offset):
-        # The replay reads much faster than live ingest, so it could
-        # overflow the write buffers within one retry delay.
-        if not db.backlogged:
-            db_wait_deadline = None
-        while db.backlogged:
-            db._try_flush()
-            if not db.backlogged:
-                break
-            if db_wait_deadline is None:
-                db_wait_deadline = time.monotonic() + REPLAY_DB_WAIT_SECONDS
-            if time.monotonic() >= db_wait_deadline:
-                break
-            await asyncio.sleep(0.5)
+        await wait_for_db()
         line = log_tail.readline()
         if line is None:
             break
@@ -4077,9 +4106,11 @@ async def load_initial_state():
             continue
 
     try:
-        save_restart_state(after_replay=True)
+        save_restart_state()
     except Exception as e:
         print(f"Failed to save restart state after replay: {e}", flush=True)
+    # After the save, which takes every peer it finds for a returned one.
+    await_return_of_replayed_peers(time.time_ns())
 
     print(f"Loaded {count} records. Found {len(peers)} peers, {len(connections)} connections.", flush=True)
     print(f"History: {history_eligible} eligible, {history_stored} stored, {len(event_history)} in buffer", flush=True)

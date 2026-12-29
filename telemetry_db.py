@@ -277,6 +277,12 @@ _ROW_ERRORS = (
 )
 
 
+def is_lock_error(e):
+    """True if `e` means that another connection held the lock for too long."""
+    # The low byte is the primary code; the rest tells variants of it apart.
+    return getattr(e, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
+
+
 class TelemetryDB:
     def __init__(self, db_path=DEFAULT_DB_PATH):
         self.db_path = db_path
