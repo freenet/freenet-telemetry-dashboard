@@ -99,6 +99,28 @@ function hideCapacityMessage() {
 }
 
 /**
+ * Keep the live map's connections in step with an event that made or broke one.
+ * The server names each new connection once, so a removal without the matching
+ * addition would lose a line for good when two peers reconnect.
+ */
+function applyConnectionChange(event) {
+    const pair = event.connection || event.disconnection;
+    if (!pair) return;
+    removeConnections([pair]);
+    // A peer this page has no location for cannot be drawn.
+    if (event.connection && pair.every(id => state.initialStatePeers.some(p => p.id === id))) {
+        state.initialStateConnections.push(pair);
+    }
+}
+
+function removeConnections(pairs) {
+    const key = pair => [pair[0], pair[1]].sort().join('|');
+    const removed = new Set(pairs.map(key));
+    state.initialStateConnections = state.initialStateConnections.filter(
+        conn => !removed.has(key(conn)));
+}
+
+/**
  * Handle incoming WebSocket messages
  * @param {Object} data - Parsed message data
  * @param {Object} callbacks - Callback functions
@@ -296,6 +318,7 @@ function handleMessage(data, callbacks) {
 
     } else if (data.type === 'event') {
         state.allEvents.push(data);
+        applyConnectionChange(data);
         indexEventForActivity(data);
         state.timeRange.end = data.timestamp;
 
@@ -353,6 +376,7 @@ function handleMessage(data, callbacks) {
                 needsIndexRebuild = true;
             }
             state.allEvents.push(event);
+            applyConnectionChange(event);
             if (!needsIndexRebuild) {
                 indexEventForActivity(event);
             }
@@ -382,7 +406,11 @@ function handleMessage(data, callbacks) {
         const removedPeerIds = new Set(data.peer_ids || []);    // Raw telemetry peer_ids
         const removedConns = data.connections || [];
 
-        if (removedAnonIds.size > 0) {
+        // Connections also expire on their own, between peers that remain.
+        removeConnections(removedConns);
+
+        // Raw IDs can come alone: such a peer never had a place on the map.
+        if (removedAnonIds.size > 0 || removedPeerIds.size > 0) {
             // Remove peers from initialStatePeers
             state.initialStatePeers = state.initialStatePeers.filter(
                 p => !removedAnonIds.has(p.id)
@@ -437,9 +465,9 @@ function handleMessage(data, callbacks) {
             }
 
             console.log(`Removed ${removedAnonIds.size} stale peers, ${removedConns.length} connections`);
-
-            callbacks.updateView();
         }
+
+        callbacks.updateView();
 
     } else if (data.type === 'flows_result') {
         // Server-side pre-computed flows for replay animation

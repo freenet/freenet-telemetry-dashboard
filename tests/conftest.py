@@ -32,6 +32,7 @@ def srv(tmp_path):
     ws_server._lifecycle_confirmed_ns.clear()
     ws_server._lifecycle_awaiting_return.clear()
     ws_server.attrs_peer_id_to_ip.clear()
+    ws_server.attrs_peer_last_heard.clear()
     ws_server.peer_id_to_ip.clear()
     ws_server.peer_hosting_evictions.clear()
     ws_server.hosting_eviction_buckets.clear()

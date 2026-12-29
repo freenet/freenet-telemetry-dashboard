@@ -547,6 +547,7 @@ peer_id_to_ip = {}  # peer_id -> ip (reverse mapping for updating last_seen from
 # This is different from body peer_id - attrs_peer_id is the peer sending telemetry,
 # while body peer_id is parsed from fields like "target" which is how OTHER peers see them
 attrs_peer_id_to_ip = {}  # attrs peer_id -> ip
+attrs_peer_last_heard = {}  # the same peer_ids -> timestamp of their latest event
 
 # Peer presence timeline for historical reconstruction
 # ip -> {id, ip_hash, location, first_seen_ns}
@@ -1698,7 +1699,12 @@ def cleanup_stale_peers():
         if data.get("last_seen", 0) < cutoff:
             stale_ips.add(ip)
 
-    if not stale_ips:
+    # Peers that stopped reporting. Judged by their own events, not by their IP:
+    # a peer known only from its peer_id attribute never gets into `peers`.
+    silent_attrs_pids = {pid for pid in attrs_peer_id_to_ip
+                         if attrs_peer_last_heard.get(pid, 0) < cutoff}
+
+    if not stale_ips and not silent_attrs_pids:
         return [], [], set()
 
     # 2. Collect peer_ids associated with stale IPs (for contract/seeding cleanup)
@@ -1735,9 +1741,11 @@ def cleanup_stale_peers():
             peer_id_to_ip.pop(pid, None)
 
     # 5. Remove from attrs_peer_id_to_ip
-    stale_attrs_pids = [pid for pid, ip in attrs_peer_id_to_ip.items() if ip in stale_ips]
+    stale_attrs_pids = [pid for pid, ip in attrs_peer_id_to_ip.items()
+                        if ip in stale_ips or pid in silent_attrs_pids]
     for pid in stale_attrs_pids:
         del attrs_peer_id_to_ip[pid]
+        attrs_peer_last_heard.pop(pid, None)
         stale_peer_ids.add(pid)  # Also clean contract data for attrs peer_ids
 
     # 6. Remove from peer_presence
@@ -1817,6 +1825,24 @@ def cleanup_stale_peers():
               f"{len(stale_peer_ids)} peer_ids from contract data")
 
     return removed_peers, removed_connections, stale_peer_ids
+
+
+def prune_expired_connections(now_ns):
+    """Drop connections not reported for CONNECTION_TTL_NS.
+
+    Returns the removed pairs of anonymized IDs, so callers can broadcast them.
+    """
+    removed = []
+    for conn in [c for c, ts in connections.items() if now_ns - ts > CONNECTION_TTL_NS]:
+        del connections[conn]
+        if len(conn) != 2:
+            continue
+        a, b = conn
+        for ip, other in ((a, b), (b, a)):
+            if ip in peers:
+                peers[ip]["connections"].discard(other)
+        removed.append((anonymize_ip(a), anonymize_ip(b)))
+    return removed
 
 
 def cleanup_stale_pending_ops():
@@ -2268,6 +2294,8 @@ def process_record(record, store_history=True):
         ip = peer_id_to_ip[event_peer_id]
         if ip in peers:
             peers[ip]["last_seen"] = timestamp
+    if event_peer_id in attrs_peer_id_to_ip:
+        attrs_peer_last_heard[event_peer_id] = timestamp
 
     # Update contract state on relevant events (skip simulated peers)
     if contract_key and event_peer_id and (event_peer_ip is None or is_public_ip(event_peer_ip)):
@@ -2706,6 +2734,7 @@ def process_record(record, store_history=True):
         for ip in (addr_host(body.get("this_peer_addr")), this_ip, own_ip):
             if is_public_ip(ip):
                 attrs_peer_id_to_ip[attrs_peer_id] = ip
+                attrs_peer_last_heard[attrs_peer_id] = timestamp
                 break
 
     # Update peer state
@@ -2793,7 +2822,8 @@ def process_record(record, store_history=True):
             cc = body.get("connection_count")
             if isinstance(cc, int) and not isinstance(cc, bool) and cc >= 0:
                 peers[this_ip]["claimed_count"] = cc
-        if is_public_ip(this_ip) and is_public_ip(other_ip):
+        # Two peers behind one public IP are one dot on the map: no line to draw.
+        if this_ip != other_ip and is_public_ip(this_ip) and is_public_ip(other_ip):
             conn = frozenset({this_ip, other_ip})
             # Always refresh the edge timestamp on observation, not just on
             # first sight.  The topology assembly sorts by this timestamp and
@@ -2817,14 +2847,10 @@ def process_record(record, store_history=True):
         from_peer_addr = body.get("from_peer_addr", "")
         if from_peer_addr and ":" in from_peer_addr:
             disconnected_ip = addr_host(from_peer_addr)
-            # this_ip is the peer reporting the disconnect.
-            # Disconnect events don't have a "this_peer" field, so this_ip is
-            # usually None.  Fall back to the attrs_peer_id -> IP mapping that
-            # was populated from earlier connect events.
-            reporter_ip = this_ip
-            if not reporter_ip and attrs_peer_id and attrs_peer_id in attrs_peer_id_to_ip:
-                reporter_ip = attrs_peer_id_to_ip[attrs_peer_id]
-            if reporter_ip and disconnected_ip and is_public_ip(reporter_ip) and is_public_ip(disconnected_ip):
+            # Disconnect events have no "this_peer" field; only the peer_id
+            # attribute says who is reporting.
+            _, reporter_ip, reporter_loc = resolve_reporter(attrs.get("peer_id"))
+            if reporter_ip and is_public_ip(disconnected_ip):
                 conn = frozenset({reporter_ip, disconnected_ip})
                 if conn in connections:
                     connections.pop(conn, None)
@@ -2903,6 +2929,11 @@ def process_record(record, store_history=True):
     elif other_ip and is_public_ip(other_ip):
         display_ip = other_ip
         display_loc = other_loc
+    elif connection_removed:
+        # Open browsers need this to take the line off the map. A disconnect
+        # that removed nothing is still dropped: it would only be noise.
+        display_ip = reporter_ip
+        display_loc = reporter_loc
 
     if not display_ip:
         return None
@@ -3561,24 +3592,16 @@ async def periodic_cleanup():
             # Clean old propagation tracking
             cleanup_stale_propagation()
 
-            # Prune connections older than TTL
-            now_ns = time.time_ns()
-            expired_conns = [conn for conn, ts in connections.items()
-                             if now_ns - ts > CONNECTION_TTL_NS]
-            for conn in expired_conns:
-                connections.pop(conn, None)
-                ips = list(conn)
-                if len(ips) == 2:
-                    for ip in ips:
-                        other = ips[1] if ip == ips[0] else ips[0]
-                        if ip in peers:
-                            peers[ip]['connections'].discard(other)
-                    pass  # Don't broadcast TTL-pruned connections (too many on first cleanup)
+            # Prune connections older than TTL. Browsers add new connections as
+            # they arrive, so they must be told about these too, or old lines
+            # would pile up on an open map.
+            expired_conns = prune_expired_connections(time.time_ns())
+            removed_connections += expired_conns
             if expired_conns:
                 print(f"[cleanup] Pruned {len(expired_conns)} expired connections (TTL={CONNECTION_TTL_NS // 10**9}s)")
 
             # Broadcast removals to connected clients so they update in real-time
-            if clients and (removed_peers or removed_connections):
+            if clients and (removed_peers or removed_connections or stale_peer_ids):
                 anon_ids = [peer_id for peer_id, _ip in removed_peers]
                 removal_msg = json_encode({
                     "type": "peers_removed",
