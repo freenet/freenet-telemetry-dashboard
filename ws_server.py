@@ -1483,12 +1483,17 @@ _lifecycle_confirmed_ns = {}
 _lifecycle_awaiting_return = set()
 
 
-def lifecycle_snapshot(now_ns):
-    """The lifecycle records worth carrying across a restart."""
+def lifecycle_snapshot(now_ns, after_replay=False):
+    """The lifecycle records worth carrying across a restart.
+
+    Right after the replay, peers seen in it still await their return: the
+    first stale sweep is yet to come.
+    """
     for pid, ip in attrs_peer_id_to_ip.items():
         if pid in peer_lifecycle and is_public_ip(ip):
             _lifecycle_confirmed_ns[pid] = now_ns
-            _lifecycle_awaiting_return.discard(pid)
+            if not after_replay:
+                _lifecycle_awaiting_return.discard(pid)
 
     snapshot = {}
     for pid, confirmed_ns in list(_lifecycle_confirmed_ns.items()):
@@ -3642,7 +3647,7 @@ def open_log_tail():
     )
 
 
-def save_restart_state():
+def save_restart_state(after_replay=False):
     """Store what a restart needs: the in-memory snapshots and where to resume.
 
     A restart loads the snapshots and replays the log from the position, so
@@ -3666,7 +3671,7 @@ def save_restart_state():
     # These two are written even when empty, so that a stored snapshot cannot
     # outlive its peers.
     state = {
-        "peer_lifecycle": lifecycle_snapshot(now_ns),
+        "peer_lifecycle": lifecycle_snapshot(now_ns, after_replay),
         "hosting_evictions": hosting_evictions_snapshot(now_ns),
     }
     if contract_states:
@@ -4065,7 +4070,7 @@ async def load_initial_state():
             continue
 
     try:
-        save_restart_state()
+        save_restart_state(after_replay=True)
     except Exception as e:
         print(f"Failed to save restart state after replay: {e}", flush=True)
 

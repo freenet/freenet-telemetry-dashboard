@@ -1356,8 +1356,11 @@ class TelemetryDB:
             for key, value in values.items():
                 self.set_meta(key, value)
             self.conn.execute("COMMIT")
-        except BaseException:
-            self.conn.execute("ROLLBACK")
+        except Exception:
+            try:
+                self.conn.execute("ROLLBACK")
+            except Exception:
+                pass
             raise
 
     # ---- Network checks (freenet-core #4665) ----
