@@ -19,6 +19,8 @@ import secrets
 from datetime import datetime
 from pathlib import Path
 
+from atomic_write import atomic_write
+from log_tail import LogTail
 from opt_in import GatewayJoins, opt_in_since_ns, resolve_gateways
 from telemetry_db import TelemetryDB
 from collections import deque
@@ -286,7 +288,7 @@ def save_peer_names():
     """Save peer names to file."""
     try:
         # Use OPT_INDENT_2 for readable output
-        PEER_NAMES_FILE.write_bytes(orjson.dumps(peer_names, option=orjson.OPT_INDENT_2))
+        atomic_write(PEER_NAMES_FILE, orjson.dumps(peer_names, option=orjson.OPT_INDENT_2))
     except Exception as e:
         print(f"Error saving peer names: {e}")
 
@@ -3607,13 +3609,8 @@ async def periodic_cleanup():
                           f"event_history={len(event_history)}/{MAX_HISTORY_EVENTS}")
             # Flush and maintain SQLite DB
             db.flush()
+            store_ingest_position()
             db.prune()
-            # Store current file offset for resume on restart
-            try:
-                offset = TELEMETRY_LOG.stat().st_size
-                db.set_meta("ingest_offset", str(offset))
-            except FileNotFoundError:
-                pass
 
             # Snapshot contract_states and propagation for restart recovery
             if contract_states:
@@ -3641,70 +3638,89 @@ async def periodic_cleanup():
             print(f"[cleanup] Error snapshotting hosting_evictions: {e}")
 
 
-async def tail_log():
-    """Tail the telemetry log and broadcast new events.
+# Where ingest has got to in TELEMETRY_LOG. load_initial_state() replays through
+# it and tail_log() carries on with the same object, so nothing falls between.
+log_tail = None
 
-    Handles log rotation by detecting inode changes and reopening the file.
+
+def open_log_tail():
+    """A LogTail at the stored position, or at the start of the log without one."""
+    offset = db.get_meta("ingest_offset")
+    if not offset or db.event_count() == 0:
+        return LogTail(TELEMETRY_LOG)
+    # Only trust the inode if it was stored with this offset: backfill_db.py and
+    # older versions of this server write ingest_offset alone.
+    inode, _, inode_offset = db.get_meta("ingest_position", "").partition(":")
+    return LogTail(
+        TELEMETRY_LOG,
+        inode=int(inode) if inode_offset == offset else None,
+        offset=int(offset),
+        # Clients cannot connect until the replay is done, and a full 5 GB file
+        # takes 15 minutes or more. So after a long outage, give up on files
+        # that were finished before the in-memory history window.
+        max_age_s=MAX_HISTORY_AGE_NS / 1e9,
+    )
+
+
+def store_ingest_position():
+    """Record where a restart should resume.
+
+    Call it right after db.flush(), with no await in between: every line before
+    the position is then in the DB (unless a write error has disabled the DB).
+    Events flushed after it are inserted again by a restart, which is benign
+    (see telemetry_db.py); a position ahead of the DB would lose them.
     """
-    import os
+    if log_tail is None or log_tail.inode is None:
+        return
+    db.set_meta("ingest_position", f"{log_tail.inode}:{log_tail.offset}")
+    db.set_meta("ingest_offset", log_tail.offset)
+
+
+async def tail_log():
+    """Tail the telemetry log and broadcast new events."""
+    global log_tail
+    if log_tail is None:
+        log_tail = open_log_tail()
+    print(f"Tailing {TELEMETRY_LOG} (inode {log_tail.inode}, offset {log_tail.offset})")
 
     while True:
-        # Wait for file to exist
-        while not TELEMETRY_LOG.exists():
-            await asyncio.sleep(1)
+        line = log_tail.readline()
+        if line is None:
+            await asyncio.sleep(0.1)
+            continue
 
-        # Get initial inode
-        current_inode = os.stat(TELEMETRY_LOG).st_ino
-        print(f"Tailing {TELEMETRY_LOG} (inode {current_inode})")
+        # Process the whole line before the first await, so that when another
+        # task runs log_tail is never ahead of what has been processed.
+        events = []
+        try:
+            batch = orjson.loads(line)
+            for resource_log in batch.get("resourceLogs", []):
+                for scope_log in resource_log.get("scopeLogs", []):
+                    for record in scope_log.get("logRecords", []):
+                        event = process_record(record, store_history=True)
+                        if event:
+                            events.append(event)
+        except orjson.JSONDecodeError:
+            pass
+        except Exception as e:
+            import traceback
+            print(f"Error processing line: {e}\n{traceback.format_exc()}")
 
-        # Start at end of file.
-        # errors='replace': the collector occasionally emits a torn write with
-        # raw binary spliced mid-line. Decoding is done by readline(), OUTSIDE
-        # the try/except that guards orjson below, so a strict decode turns one
-        # corrupt byte into a crash-loop that stays down until log rotation
-        # carries the line away (5 outages, Aug 2-16 2026). Replacing the bytes
-        # lets the line fail JSON parsing and be skipped like any other garbage.
-        with open(TELEMETRY_LOG, 'r', errors='replace') as f:
-            f.seek(0, 2)  # Seek to end
+        try:
+            for event in events:
+                if event.get("type") in ("resource", "check"):
+                    # Low-volume node self-resource samples (#4642 A1) and
+                    # network checks (#4665, already persisted by
+                    # process_record): broadcast live on their own message
+                    # types, outside the event/transaction pipeline.
+                    await broadcast(event)
+                elif event["event_type"] in REALTIME_EVENT_TYPES:
+                    await buffer_event(event)  # Buffer for batched sending
+        except Exception as e:
+            print(f"Error broadcasting events: {e}")
 
-            while True:
-                # Check for log rotation (inode change)
-                try:
-                    new_inode = os.stat(TELEMETRY_LOG).st_ino
-                    if new_inode != current_inode:
-                        print(f"Log rotation detected (inode {current_inode} -> {new_inode}), reopening...")
-                        break  # Break inner loop to reopen file
-                except FileNotFoundError:
-                    print("Log file disappeared, waiting for new file...")
-                    break  # Break to wait for new file
-
-                line = f.readline()
-                if not line:
-                    await asyncio.sleep(0.1)
-                    continue
-
-                try:
-                    batch = orjson.loads(line)
-                    for resource_log in batch.get("resourceLogs", []):
-                        for scope_log in resource_log.get("scopeLogs", []):
-                            for record in scope_log.get("logRecords", []):
-                                event = process_record(record, store_history=True)
-                                if event and event.get("type") == "resource":
-                                    # Low-volume node self-resource samples (#4642
-                                    # A1): broadcast live on their own message type,
-                                    # decoupled from the event/transaction pipeline.
-                                    await broadcast(event)
-                                elif event and event.get("type") == "check":
-                                    # Already persisted by process_record (#4665);
-                                    # broadcast so an open panel updates live.
-                                    await broadcast(event)
-                                elif event and event["event_type"] in REALTIME_EVENT_TYPES:
-                                    await buffer_event(event)  # Buffer for batched sending
-                except orjson.JSONDecodeError:
-                    continue
-                except Exception as e:
-                    import traceback
-                    print(f"Error processing line: {e}\n{traceback.format_exc()}")
+        # Let clients and the other tasks run while catching up on a backlog.
+        await asyncio.sleep(0)
 
 
 GATEWAY_IP = "5.9.111.215"
@@ -3973,27 +3989,21 @@ async def load_initial_state():
     except Exception as e:
         print(f"Failed to restore opt-in state: {e}", flush=True)
 
-    if not TELEMETRY_LOG.exists():
+    global log_tail
+    log_tail = open_log_tail()
+    if not log_tail.open():
         return
 
-    # Check if we can resume from a stored position
-    stored_offset = db.get_meta("ingest_offset")
-    file_size = TELEMETRY_LOG.stat().st_size
-    resume_offset = 0
+    # Replay up to the end of the log as it is now, not to a moving end: chasing
+    # appends to a high-volume log hung startup indefinitely (2026-05-22).
+    # tail_log() reads everything after that.
+    end_inode, end_offset = log_tail.end()
 
-    db_events = db.event_count()
-    if stored_offset and db_events > 0:
-        stored_offset = int(stored_offset)
-        if stored_offset <= file_size:
-            resume_offset = stored_offset
-            print(f"DB has {db_events} events, {db.flow_count()} flows. "
-                  f"Resuming JSONL from byte {resume_offset}/{file_size} "
-                  f"({100 * resume_offset / file_size:.0f}% skipped)", flush=True)
-        else:
-            # File was truncated/rotated — full re-ingest
-            print(f"JSONL file smaller than stored offset, full re-ingest", flush=True)
-
-    if resume_offset == 0:
+    if log_tail.resumed:
+        print(f"DB has {db.event_count()} events, {db.flow_count()} flows. "
+              f"Resuming JSONL from byte {log_tail.offset} of inode {log_tail.inode} "
+              f"(log is inode {end_inode}, {end_offset} bytes)", flush=True)
+    else:
         print("Loading initial state from telemetry log...", flush=True)
 
     count = 0
@@ -4004,58 +4014,42 @@ async def load_initial_state():
     # telemetry_db.DEFAULT_RETENTION_NS (24 hours).
     # When resuming from offset, always store to DB (new data since last run).
     memory_cutoff = now_ns - MAX_HISTORY_AGE_NS
-    has_db = resume_offset > 0
+    has_db = log_tail.resumed
 
-    # errors='replace' — see the tailer's open() for why a strict decode here
-    # is a crash-loop rather than a skipped line.
-    with open(TELEMETRY_LOG, 'r', errors='replace') as f:
-        if resume_offset > 0:
-            f.seek(resume_offset)
-            f.readline()  # skip partial line
-
-        # Bound the catch-up read to the file size captured at startup so we
-        # don't chase appends to this live log forever — the tailer handles
-        # everything after. A while/readline loop (not `for line in f`) is
-        # required so f.tell() stays usable: tell() raises inside text-file
-        # iteration. 2026-05-22: resuming into a high-volume live log hung
-        # startup indefinitely here.
-        while f.tell() < file_size:
-            line = f.readline()
-            if not line:
-                break
-            if not line.strip():
-                continue
-            try:
-                batch = orjson.loads(line)
-                for resource_log in batch.get("resourceLogs", []):
-                    for scope_log in resource_log.get("scopeLogs", []):
-                        for record in scope_log.get("logRecords", []):
-                            timestamp_raw = record.get("timeUnixNano", "0")
-                            timestamp = int(timestamp_raw) if isinstance(timestamp_raw, str) else timestamp_raw
-                            # Always store to DB when resuming (we're only reading new data).
-                            # Only store to in-memory deque if within last 2 hours.
-                            store_in_history = has_db or timestamp >= memory_cutoff
-                            if store_in_history:
-                                history_eligible += 1
-
-                            pre_len = len(event_history)
-                            process_record(record, store_history=store_in_history)
-                            if len(event_history) > pre_len:
-                                history_stored += 1
-                            count += 1
-            except:
-                continue
-
-        # Store final position for next startup
-        final_offset = f.tell()
-        db.flush()
-        db.set_meta("ingest_offset", str(final_offset))
+    while not (log_tail.inode == end_inode and log_tail.offset >= end_offset):
+        line = log_tail.readline()
+        if line is None:
+            break
         try:
-            now_ns = time.time_ns()
-            prune_stale_hosting_evictions(now_ns)
-            db.set_meta("hosting_evictions", orjson.dumps(hosting_evictions_snapshot(now_ns)).decode())
-        except Exception as e:
-            print(f"Failed to persist hosting_evictions after replay: {e}", flush=True)
+            batch = orjson.loads(line)
+            for resource_log in batch.get("resourceLogs", []):
+                for scope_log in resource_log.get("scopeLogs", []):
+                    for record in scope_log.get("logRecords", []):
+                        timestamp_raw = record.get("timeUnixNano", "0")
+                        timestamp = int(timestamp_raw) if isinstance(timestamp_raw, str) else timestamp_raw
+                        # Always store to DB when resuming (we're only reading new data).
+                        # Only store to in-memory deque if within last 2 hours.
+                        store_in_history = has_db or timestamp >= memory_cutoff
+                        if store_in_history:
+                            history_eligible += 1
+
+                        pre_len = len(event_history)
+                        process_record(record, store_history=store_in_history)
+                        if len(event_history) > pre_len:
+                            history_stored += 1
+                        count += 1
+        except:
+            continue
+
+    # Store final position for next startup
+    db.flush()
+    store_ingest_position()
+    try:
+        now_ns = time.time_ns()
+        prune_stale_hosting_evictions(now_ns)
+        db.set_meta("hosting_evictions", orjson.dumps(hosting_evictions_snapshot(now_ns)).decode())
+    except Exception as e:
+        print(f"Failed to persist hosting_evictions after replay: {e}", flush=True)
 
     print(f"Loaded {count} records. Found {len(peers)} peers, {len(connections)} connections.", flush=True)
     print(f"History: {history_eligible} eligible, {history_stored} stored, {len(event_history)} in buffer", flush=True)

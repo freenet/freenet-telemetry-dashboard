@@ -11,6 +11,8 @@ import glob
 import re
 import time
 
+from atomic_write import atomic_write
+
 TELEMETRY_DIR = "/mnt/media/freenet-telemetry"
 OUTPUT_FILE = "/var/www/freenet-dashboard/version_history.json"
 
@@ -182,8 +184,8 @@ def main():
             entry.append(data["shutdown_time"])
         output.append(entry)
 
-    with open(OUTPUT_FILE, 'w') as f:
-        json.dump({"peers": output, "extracted_at": int(time.time())}, f)
+    atomic_write(OUTPUT_FILE, json.dumps(
+        {"peers": output, "extracted_at": int(time.time())}).encode())
 
     size_kb = os.path.getsize(OUTPUT_FILE) / 1024
     print(f"\nWrote {OUTPUT_FILE} ({size_kb:.1f}KB, {len(output)} peers)")
