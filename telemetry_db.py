@@ -469,7 +469,8 @@ class TelemetryDB:
 
     def compute_flows_for_tx(self, tx_id, tx_events):
         """Compute peer-to-peer flows from a completed transaction's events, as
-        ws_server holds them in memory."""
+        ws_server holds them in memory. Events from before a restart, or from
+        before the transaction was evicted there, yield no flows."""
         if not self._enabled:
             return
         try:

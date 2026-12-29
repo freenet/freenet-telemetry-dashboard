@@ -187,7 +187,7 @@ def add_check_run(db, verdict):
                          "verdict": verdict})
 
 
-def test_check_results_survive_a_lock_in_order(db):
+def test_check_results_survive_a_lock_in_order(db, clock):
     lock = Lock(db.db_path)
     add_check_run(db, "fail")
     assert db.durable is False
@@ -364,14 +364,40 @@ def test_startup_replay_waits_instead_of_dropping_rows(live, clock, monkeypatch)
     freed_at = clock.now + 100
 
     def on_nap():
-        if clock.now == freed_at:
+        nonlocal lock
+        if lock and clock.now >= freed_at:
             lock.release()
+            lock = None
 
     waited = replay_with_small_buffers(live, clock, monkeypatch, on_nap)
     assert 100 <= waited <= 160
     assert len(stored(live.db)) == 30
     assert live.db.write_health()["rows_dropped"] == 0
     assert live.db.get_meta("ingest_offset") == str(live.TELEMETRY_LOG.stat().st_size)
+
+
+def test_startup_wait_limit_applies_to_each_outage(live, clock, monkeypatch):
+    """Two locks of 200 s are each within the limit, though not together."""
+    lock, outages, freed_at = Lock(live.db.db_path), 1, clock.now + 200
+    real_flush = live.db.flush
+
+    def on_nap():
+        nonlocal lock
+        if lock and clock.now >= freed_at:
+            lock.release()
+            lock = None
+
+    def flush_then_lock_again():
+        nonlocal lock, outages, freed_at
+        real_flush()
+        if outages == 1:
+            lock, outages, freed_at = Lock(live.db.db_path), 2, clock.now + 200
+
+    monkeypatch.setattr(live.db, "flush", flush_then_lock_again)
+    waited = replay_with_small_buffers(live, clock, monkeypatch, on_nap)
+    assert outages == 2 and waited > live.REPLAY_DB_WAIT_SECONDS
+    assert live.db.write_health()["rows_dropped"] == 0
+    assert len(stored(live.db)) == 30
 
 
 def test_startup_gives_up_waiting_and_recovers_later(live, clock, monkeypatch):

@@ -4044,10 +4044,11 @@ async def load_initial_state():
         while f.tell() < file_size:
             # The replay reads much faster than live ingest, so it could
             # overflow the write buffers within one retry delay.
+            if not db.backlogged:
+                db_wait_deadline = None
             while db.backlogged:
                 db._try_flush()
                 if not db.backlogged:
-                    db_wait_deadline = None
                     break
                 if db_wait_deadline is None:
                     db_wait_deadline = time.monotonic() + REPLAY_DB_WAIT_SECONDS
