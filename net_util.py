@@ -26,6 +26,7 @@ def future_limit_ns(now_ns=None):
         now_ns = time.time_ns()
     return now_ns + MAX_FUTURE_SKEW_NS
 
+
 # Local development only: without this the filter below hides every node a
 # developer can run. In production it would let test/CI nodes into the topology.
 ALLOW_PRIVATE_IPS = os.environ.get("FREENET_DASHBOARD_ALLOW_PRIVATE_IPS") == "1"

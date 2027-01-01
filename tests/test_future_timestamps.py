@@ -194,6 +194,12 @@ class TestReviewFollowUps:
         assert srv.process_record(rec) is None
         assert srv._future_skew_drops == 1
 
+    def test_current_record_with_numeric_peer_id_does_not_raise(self, srv):
+        rec = make_record("get_terminal", time.time_ns(), tx_id="n", outcome="success")
+        rec["attributes"] = [a for a in rec["attributes"] if a["key"] != "peer_id"]
+        rec["attributes"].append({"key": "peer_id", "value": {"doubleValue": 1.5}})
+        srv.process_record(rec)
+
     def test_float_timestamp_is_guarded_too(self, srv):
         rec = make_record("get_terminal", 0, tx_id="f", outcome="success")
         rec["timeUnixNano"] = float(time.time_ns() + 2 * HOUR_NS)

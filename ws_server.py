@@ -2275,13 +2275,16 @@ def process_record(record, store_history=True):
     """Process a telemetry record and return event data for clients."""
     attrs = {a["key"]: a["value"].get("stringValue") or a["value"].get("doubleValue")
              for a in record.get("attributes", [])}
+    # A sender may put a number here; every later use expects text.
+    if attrs.get("peer_id") is not None and not isinstance(attrs["peer_id"], str):
+        attrs["peer_id"] = str(attrs["peer_id"])
 
     timestamp_raw = record.get("timeUnixNano", "0")
     timestamp = int(timestamp_raw) if isinstance(timestamp_raw, str) else timestamp_raw
 
     # A record from a sender with a wrong clock goes nowhere: stored, it would
     # sort ahead of all real history in every "most recent" query (see
-    # MAX_FUTURE_SKEW_NS in telemetry_db.py).
+    # MAX_FUTURE_SKEW_NS in net_util.py).
     # A peer whose clock is that far ahead therefore drops out of the live
     # view as well, as its timestamps would also corrupt last-seen ordering.
     # The same happens to every record while this host's clock is more than
@@ -2290,7 +2293,7 @@ def process_record(record, store_history=True):
     if too_far_ahead(timestamp):
         note_future_skew_drop(
             f"{attrs.get('event_type') or 'record'} from "
-            f"{canonical_peer_id(str(attrs.get('peer_id') or ''))}")
+            f"{canonical_peer_id(attrs.get('peer_id') or '')}")
         return None
 
     # Parse body
