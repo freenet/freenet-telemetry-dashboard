@@ -255,8 +255,35 @@ SCHEMA_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_contract_reachability_last_nf ON contract_reachability(last_nf_after_ok_ns) WHERE last_nf_after_ok_ns IS NOT NULL",
 ]
 
+# How far ahead of this machine's clock a timestamp may be and still count as
+# ordinary clock skew. Anything later is a sender with a wrong clock. Such rows
+# are never stored, and any already stored are ignored by the "most recent"
+# reads and deleted by prune(): those reads sort by timestamp descending, so
+# even a few hundred rows dated years ahead fill every slot and push out all
+# real history, and an age-based prune alone never reaches them.
+MAX_FUTURE_SKEW_NS = 60 * 60 * 1_000_000_000  # 1 hour
+
+
+def future_limit_ns(now_ns=None):
+    """Latest timestamp that is still plausible right now."""
+    if now_ns is None:
+        now_ns = time.time_ns()
+    return now_ns + MAX_FUTURE_SKEW_NS
+
+
+# prune() batches, parameterised (older_than, newer_than, limit). Both halves of
+# the OR are range terms on the same indexed column, so SQLite serves each from
+# the timestamp index (MULTI-INDEX OR) rather than scanning; a test pins this.
+PRUNE_ROW_SQL = (
+    "DELETE FROM {table} WHERE id IN "
+    "(SELECT id FROM {table} WHERE timestamp_ns < ? OR timestamp_ns > ? LIMIT ?)"
+)
+PRUNE_TX_SQL = (
+    "SELECT tx_id FROM transactions WHERE start_ns < ? OR start_ns > ? LIMIT ?"
+)
+
 CONTRACT_REACHABILITY_RETENTION_NS = 30 * 24 * 60 * 60 * 1_000_000_000  # 30 days
-CONTRACT_REACHABILITY_MAX_FUTURE_SKEW_NS = 60 * 60 * 1_000_000_000  # 1 hour
+CONTRACT_REACHABILITY_MAX_FUTURE_SKEW_NS = MAX_FUTURE_SKEW_NS
 MAX_CONTRACT_REACHABILITY_ROWS = 200_000
 MAX_CONTRACT_KEY_LEN = 128
 MAX_UNMATCHED_NF_ENTRIES = 4096
@@ -779,8 +806,9 @@ class TelemetryDB:
     def get_recent_events(self, limit=20000):
         """Get the most recent events as dicts."""
         cur = self.conn.execute(
-            "SELECT data FROM events ORDER BY timestamp_ns DESC LIMIT ?",
-            (limit,),
+            "SELECT data FROM events WHERE timestamp_ns <= ? "
+            "ORDER BY timestamp_ns DESC LIMIT ?",
+            (future_limit_ns(), limit),
         )
         rows = cur.fetchall()
         # Reverse so oldest-first (clients expect chronological order)
@@ -850,7 +878,9 @@ class TelemetryDB:
         ).fetchone()
         min_ts = row[0] if row else 0
         row = self.conn.execute(
-            "SELECT timestamp_ns FROM events ORDER BY timestamp_ns DESC LIMIT 1"
+            "SELECT timestamp_ns FROM events WHERE timestamp_ns <= ? "
+            "ORDER BY timestamp_ns DESC LIMIT 1",
+            (future_limit_ns(),),
         ).fetchone()
         max_ts = row[0] if row else 0
         return (min_ts, max_ts)
@@ -864,15 +894,16 @@ class TelemetryDB:
                 f"SELECT t.tx_id, t.op, t.contract_key, t.contract_short, t.start_ns, "
                 f"t.end_ns, t.tx_shape, t.duration_ms, t.event_count, t.outcome "
                 f"FROM transactions t WHERE t.op IN ({placeholders}) "
-                f"ORDER BY t.start_ns DESC LIMIT ?",
-                (*ops, limit),
+                f"AND t.start_ns <= ? ORDER BY t.start_ns DESC LIMIT ?",
+                (*ops, future_limit_ns(), limit),
             )
         else:
             cur = self.conn.execute(
                 "SELECT tx_id, op, contract_key, contract_short, start_ns, end_ns, "
                 "tx_shape, duration_ms, event_count, outcome "
-                "FROM transactions ORDER BY start_ns DESC LIMIT ?",
-                (limit,),
+                "FROM transactions WHERE start_ns <= ? "
+                "ORDER BY start_ns DESC LIMIT ?",
+                (future_limit_ns(), limit),
             )
         tx_rows = cur.fetchall()
         if not tx_rows:
@@ -1397,10 +1428,13 @@ class TelemetryDB:
         if not self.conn:
             return {}
 
+        upper_ns = future_limit_ns()
         if since_ns is None:
-            # Default: last 7 days
+            # Default: the 7 days before the newest plausible event
             row = self.conn.execute(
-                "SELECT timestamp_ns FROM events ORDER BY timestamp_ns DESC LIMIT 1"
+                "SELECT timestamp_ns FROM events WHERE timestamp_ns <= ? "
+                "ORDER BY timestamp_ns DESC LIMIT 1",
+                (upper_ns,),
             ).fetchone()
             if not row:
                 return {}
@@ -1409,8 +1443,8 @@ class TelemetryDB:
         # Find contracts with recent transactions
         cur = self.conn.execute(
             "SELECT DISTINCT contract_key FROM transactions "
-            "WHERE contract_key IS NOT NULL AND start_ns > ?",
-            (since_ns,)
+            "WHERE contract_key IS NOT NULL AND start_ns > ? AND start_ns <= ?",
+            (since_ns, upper_ns)
         )
         contract_keys = [row[0] for row in cur.fetchall()]
         if not contract_keys:
@@ -1423,8 +1457,8 @@ class TelemetryDB:
                 "SELECT DISTINCT te.peer_id FROM tx_events te "
                 "JOIN transactions t ON te.tx_id = t.tx_id "
                 "WHERE t.contract_key = ? AND te.timestamp_ns > ? "
-                "AND te.peer_id IS NOT NULL",
-                (ck, since_ns)
+                "AND te.timestamp_ns <= ? AND te.peer_id IS NOT NULL",
+                (ck, since_ns, upper_ns)
             )
             peers = set(row[0] for row in cur.fetchall() if row[0])
             if peers:
@@ -1647,6 +1681,9 @@ class TelemetryDB:
               time_budget_s=PRUNE_TIME_BUDGET_S):
         """Remove data older than the retention period, in bounded batches.
 
+        Rows dated later than future_limit_ns() are removed too: they come
+        from senders with wrong clocks, and no age cutoff would ever reach them.
+
         Returns the number of rows deleted. Each batch is its own transaction,
         and the total work is capped by ``time_budget_s`` — whatever is left
         over is picked up by the next call. A large backlog (after cutting
@@ -1655,7 +1692,9 @@ class TelemetryDB:
         """
         if not self._enabled:
             return 0
-        cutoff = int(time.time() * 1_000_000_000) - retention_ns
+        now_ns = time.time_ns()
+        cutoff = now_ns - retention_ns
+        future = future_limit_ns(now_ns)
         deadline = time.monotonic() + time_budget_s
         total = 0
         hit_budget = False
@@ -1677,9 +1716,8 @@ class TelemetryDB:
                     # and it is the cost that grows if GET volume rises.
                     for table in ("events", "flows", "get_terminals"):
                         cur = self.conn.execute(
-                            f"DELETE FROM {table} WHERE id IN "
-                            f"(SELECT id FROM {table} WHERE timestamp_ns < ? LIMIT ?)",
-                            (cutoff, PRUNE_ROW_BATCH),
+                            PRUNE_ROW_SQL.format(table=table),
+                            (cutoff, future, PRUNE_ROW_BATCH),
                         )
                         deleted += cur.rowcount
                     # tx_events has no index on timestamp_ns alone (only
@@ -1690,8 +1728,7 @@ class TelemetryDB:
                     tx_ids = [
                         row[0]
                         for row in self.conn.execute(
-                            "SELECT tx_id FROM transactions WHERE start_ns < ? LIMIT ?",
-                            (cutoff, PRUNE_TX_BATCH),
+                            PRUNE_TX_SQL, (cutoff, future, PRUNE_TX_BATCH),
                         )
                     ]
                     if tx_ids:
@@ -1715,7 +1752,7 @@ class TelemetryDB:
                     raise
                 total += deleted
                 if deleted == 0:
-                    break  # nothing older than the cutoff remains
+                    break  # nothing outside the window remains
             # Prune multi-week contract_reachability rows outside the 24h events
             # loop, respecting the same time_budget_s ceiling so prune() never
             # stalls the event loop when a backlog exists.

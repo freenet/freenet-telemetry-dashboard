@@ -23,7 +23,7 @@ from atomic_write import atomic_write
 from log_tail import LogTail
 from net_util import PEER_PATTERN, addr_host, canonical_peer_id, is_public_ip
 from opt_in import GatewayJoins, opt_in_since_ns, resolve_gateways
-from telemetry_db import TelemetryDB, is_lock_error
+from telemetry_db import MAX_FUTURE_SKEW_NS, TelemetryDB, is_lock_error
 from collections import deque
 
 import orjson
@@ -736,7 +736,7 @@ METRICS_MIN_SAMPLES = 5  # Minimum ops in a bucket to compute a meaningful rate
 # sim/CI telemetry hitting this same prod endpoint) before they can create a
 # bucket months or years out — a single such bucket stretches the chart's time
 # axis and squeezes all real data into a sliver at one edge.
-METRICS_MAX_FUTURE_SKEW_NS = 60 * 60 * 1_000_000_000  # 1 hour
+METRICS_MAX_FUTURE_SKEW_NS = MAX_FUTURE_SKEW_NS  # 1 hour
 # Each bucket: {ts, put_req, put_ok, get_req, get_nf (per-HOP volume),
 #               gt (client-facing GET outcomes, keyed by population),
 #               upd_req, upd_ok, sub_ok, sub_bad, peers, lat_put, lat_get, lat_upd}
@@ -796,6 +796,15 @@ def _get_or_create_bucket(timestamp_ns):
 
 
 _future_skew_drops = 0
+
+
+def note_future_skew_drop(what):
+    """Count one record dropped for a timestamp too far in the future."""
+    global _future_skew_drops
+    _future_skew_drops += 1
+    if _future_skew_drops % 500 == 1:
+        print(f"[ingest] Dropped {_future_skew_drops} records with future/bogus "
+              f"timestamps so far (e.g. {what})", flush=True)
 
 
 def gt_population(is_sub_op, attempts):
@@ -2235,6 +2244,13 @@ def process_record(record, store_history=True):
 
     timestamp_raw = record.get("timeUnixNano", "0")
     timestamp = int(timestamp_raw) if isinstance(timestamp_raw, str) else timestamp_raw
+
+    # A record from a sender with a wrong clock goes nowhere: stored, it would
+    # sort ahead of all real history in every "most recent" query (see
+    # MAX_FUTURE_SKEW_NS in telemetry_db.py).
+    if isinstance(timestamp, int) and timestamp - time.time_ns() > MAX_FUTURE_SKEW_NS:
+        note_future_skew_drop(attrs.get("event_type") or "record")
+        return None
 
     # Parse body
     body_str = record.get("body", {}).get("stringValue", "")

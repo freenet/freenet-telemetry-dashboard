@@ -19,7 +19,7 @@ import orjson
 
 import ws_server
 from net_util import addr_host, is_public_ip
-from telemetry_db import SCHEMA_INDEXES, SCHEMA_TABLES
+from telemetry_db import SCHEMA_INDEXES, SCHEMA_TABLES, future_limit_ns
 
 TELEMETRY_LOG = Path("/mnt/media/freenet-telemetry/logs.jsonl")
 DB_PATH = "/var/www/freenet-dashboard/telemetry.db"
@@ -91,6 +91,9 @@ def main():
 
     now_ns = int(time.time() * 1_000_000_000)
     cutoff = now_ns - HISTORY_HOURS * 60 * 60 * 1_000_000_000
+    # Records dated past this come from senders with wrong clocks; the live
+    # server drops them too (see MAX_FUTURE_SKEW_NS in telemetry_db.py).
+    future_limit = future_limit_ns(now_ns)
     print(f"Keeping events from last {HISTORY_HOURS} hours (cutoff: {time.ctime(cutoff / 1e9)})")
 
     # Delete existing DB and start fresh
@@ -147,7 +150,7 @@ def main():
                         ts_raw = record.get("timeUnixNano", "0")
                         ts = int(ts_raw) if isinstance(ts_raw, str) else ts_raw
 
-                        if ts < cutoff:
+                        if ts < cutoff or ts > future_limit:
                             skipped += 1
                             continue
 
