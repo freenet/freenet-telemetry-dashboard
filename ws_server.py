@@ -431,6 +431,17 @@ CLIENT_QUEUE_MAX = 100
 SLOW_CLIENT_LOG_THRESHOLD = 0.75
 
 
+# A longer direct message is sent in fragments of this many characters, each
+# about 6 ms to compress. Smaller ones made 40 clients wait longer in all.
+SEND_FRAGMENT_CHARS = 256 * 1024
+
+
+async def _fragments(msg: str):
+    for i in range(0, len(msg), SEND_FRAGMENT_CHARS):
+        yield msg[i:i + SEND_FRAGMENT_CHARS]
+        await asyncio.sleep(0)
+
+
 class ClientHandler:
     """Wraps a WebSocket connection with a bounded send queue and sender task.
 
@@ -497,10 +508,15 @@ class ClientHandler:
     async def send_direct(self, msg: str):
         """Send a message directly (bypassing queue), for initial state/history.
 
-        Used only during client setup before real-time streaming begins.
+        Compressing the 6 MB history takes over 0.1 s, and after a proxy restart
+        every browser wants it at once. So a long message goes out as fragments,
+        and the other tasks run between them. The browser joins them again.
         """
         try:
-            await self.ws.send(msg)
+            if len(msg) > SEND_FRAGMENT_CHARS:
+                await self.ws.send(_fragments(msg))
+            else:
+                await self.ws.send(msg)
         except websockets.exceptions.ConnectionClosed:
             raise
 
@@ -3216,13 +3232,15 @@ def get_subscription_trees(active_peer_ids=None):
                         only include peers in this set (filters out stale/test peers).
     """
     result = {}
+    # Shared: one per contract would be tens of thousands of objects per call.
+    no_subscription = {"subscribers": set(), "tree": {}}
 
     # Get all contract keys from both sources
     all_keys = set(subscriptions.keys()) | set(seeding_state.keys()) | set(contract_states.keys())
 
     for contract_key in all_keys:
         # Get broadcast tree data (from broadcast_emitted events)
-        sub_data = subscriptions.get(contract_key, {"subscribers": set(), "tree": {}})
+        sub_data = subscriptions.get(contract_key, no_subscription)
         tree = {k: list(v) for k, v in sub_data["tree"].items()}
 
         # Get seeding/subscription state per peer (from new v0.1.70 events)
@@ -3475,6 +3493,48 @@ def get_network_state():
     }
 
 
+# After a build of the network state, wait this many times as long as it took
+# (within limits) before the next one, so that building takes at most a fifth of
+# the event loop however many clients connect.
+STATE_BUILD_GAP_FACTOR = 4
+STATE_BUILD_MAX_GAP_S = 10.0
+
+_state_build = None  # the task that clients now connecting wait for
+_next_state_build = 0.0  # time.monotonic() before which no build starts
+
+
+async def _build_shared_state():
+    global _state_build, _next_state_build
+    await asyncio.sleep(max(0.0, _next_state_build - time.monotonic()))
+    # No await from here on. Whoever joined is already in `clients`, so it is
+    # queued every update that this build is too early for. Later arrivals need
+    # a later build.
+    _state_build = None
+    t0 = time.monotonic()
+    try:
+        return json_encode(get_network_state())
+    finally:
+        now = time.monotonic()
+        _next_state_build = now + min(
+            STATE_BUILD_MAX_GAP_S, (now - t0) * STATE_BUILD_GAP_FACTOR)
+
+
+async def shared_network_state():
+    """get_network_state() as JSON, built once for all clients that are waiting.
+
+    A build blocks the event loop for about a second on a busy network. When each
+    client had its own, a proxy reload that made 40 browsers reconnect at once
+    kept the loop so busy that handshakes timed out, the browsers tried again,
+    and it stayed that way for an hour (2027-01-01). The caller must be in
+    `clients` already.
+    """
+    global _state_build
+    if _state_build is None:
+        _state_build = asyncio.create_task(_build_shared_state())
+    # Shielded, so that one client going away does not cancel it for the rest.
+    return await asyncio.shield(_state_build)
+
+
 def get_transactions_list():
     """Get list of transactions for timeline lanes."""
     result = []
@@ -3556,7 +3616,9 @@ def json_encode(obj):
 
 # --- History cache: pre-computed and serialized every 30s in a background thread ---
 _history_cache: str | None = None
+_history_ready = asyncio.Event()  # set once there is a _history_cache
 HISTORY_CACHE_INTERVAL_SECONDS = 30
+HISTORY_WAIT_SECONDS = 300  # for a client that connects before the first one
 
 
 def _build_history_in_thread(db_path, presence_snapshot):
@@ -3610,6 +3672,7 @@ async def refresh_history_cache():
             _build_history_in_thread, db.db_path, presence_snapshot
         )
         _history_cache = cached
+        _history_ready.set()
         dt = time.monotonic() - t0
         print(f"[cache] History cache refreshed: {len(cached):,} bytes in {dt:.1f}s", flush=True)
     except Exception as e:
@@ -3971,7 +4034,6 @@ async def handle_client(websocket):
         client_ip = websocket.remote_address[0]
 
     handler = ClientHandler(websocket, client_ip)
-    handler.start()
     clients.add(handler)
 
     client_ip_hash = handler.ip_hash_str
@@ -3981,32 +4043,30 @@ async def handle_client(websocket):
 
     try:
         # Send current network state with client identification (direct send, not queued)
-        state = get_network_state()
-        state["your_ip_hash"] = client_ip_hash
-        state["your_peer_id"] = client_peer_id
-        state["gateway_peer_id"] = anonymize_ip(GATEWAY_IP)
-        state["gateway_ip_hash"] = ip_hash(GATEWAY_IP)
-        # Check if client IP matches a peer in the network
-        is_peer = client_ip in peers if client_ip else False
-        state["you_are_peer"] = is_peer
-        state["your_name"] = peer_names.get(client_ip_hash) if client_ip_hash else None
-        # Generate priority token for returning user recognition
-        state["priority_token"] = secrets.token_hex(8)  # 16 hex chars
-        await handler.send_direct(json_encode(state))
-        # Let the state object be GC'd before building history
-        del state
+        shared = await shared_network_state()
+        own = json_encode({
+            "your_ip_hash": client_ip_hash,
+            "your_peer_id": client_peer_id,
+            "gateway_peer_id": anonymize_ip(GATEWAY_IP),
+            "gateway_ip_hash": ip_hash(GATEWAY_IP),
+            # Check if client IP matches a peer in the network
+            "you_are_peer": client_ip in peers if client_ip else False,
+            "your_name": peer_names.get(client_ip_hash) if client_ip_hash else None,
+            # Generate priority token for returning user recognition
+            "priority_token": secrets.token_hex(8),  # 16 hex chars
+        })
+        # Two non-empty JSON objects made into one.
+        await handler.send_direct(f"{own[:-1]},{shared[1:]}")
+        del shared
+        # Not earlier: the browser needs the state before any update to it.
+        handler.start()
 
         # Send event history for time-travel (direct send, not queued)
-        if _history_cache:
-            await handler.send_direct(_history_cache)
-        else:
-            # Fallback: cache not yet ready — build in thread to avoid blocking
-            presence_snapshot = sorted(peer_presence.values(), key=lambda p: p["first_seen"])
-            cached = await asyncio.to_thread(
-                _build_history_in_thread, db.db_path, presence_snapshot
-            )
-            await handler.send_direct(cached)
-            del cached
+        # After a restart, wait for periodic_history_cache() to build the first one.
+        # When each client built its own, they slowed each other down for minutes.
+        # The limit frees the slot of a client that left if building keeps failing.
+        await asyncio.wait_for(_history_ready.wait(), HISTORY_WAIT_SECONDS)
+        await handler.send_direct(_history_cache)
 
         # Keep connection alive and handle messages
         async for message in websocket:
@@ -4274,7 +4334,7 @@ async def main():
     await load_initial_state()
 
     # History cache is built by periodic_history_cache() background task.
-    # First clients use the fallback (direct query) until cache is ready.
+    # The first clients wait for it.
 
     # Note: DB indexes are NOT created automatically at server startup.
     # On a large DB (128GB+), CREATE INDEX acquires an exclusive write lock

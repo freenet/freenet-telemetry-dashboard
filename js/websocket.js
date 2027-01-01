@@ -11,6 +11,15 @@ import { setChecks, applyCheckEvent } from './checks.js';
 import { formatLatency, getRateClass, indexEventForActivity, clearActivityIndex, rebuildActivityIndex } from './utils.js';
 
 /**
+ * Milliseconds to wait before connecting again. Random, so that browsers which
+ * all lost the server at once do not all come back at once, and longer after
+ * each failure, up to 30 s on average.
+ */
+export function reconnectDelay(failures, baseMs = 3000) {
+    return Math.min(30000, baseMs * 2 ** failures) * (0.5 + Math.random());
+}
+
+/**
  * Connect to the WebSocket server
  * @param {Object} callbacks - Callback functions for various events
  */
@@ -56,10 +65,12 @@ export function connect(callbacks) {
             document.getElementById('status-text').textContent = 'Server busy';
             showCapacityMessage(event.reason || 'Server at capacity');
             // Retry with longer delay when at capacity
-            state.reconnectTimeout = setTimeout(() => connect(callbacks), 10000);
+            state.reconnectTimeout = setTimeout(
+                () => connect(callbacks), reconnectDelay(state.failedConnects++, 10000));
         } else {
             document.getElementById('status-text').textContent = 'Reconnecting...';
-            state.reconnectTimeout = setTimeout(() => connect(callbacks), 3000);
+            state.reconnectTimeout = setTimeout(
+                () => connect(callbacks), reconnectDelay(state.failedConnects++));
         }
     };
 
@@ -128,6 +139,7 @@ function removeConnections(pairs) {
 function handleMessage(data, callbacks) {
     if (data.type === 'state') {
         console.log('Received initial state');
+        state.failedConnects = 0;
         document.getElementById('status-text').textContent = 'Loading history...';
 
         // Store priority token for future reconnects (returning user priority)

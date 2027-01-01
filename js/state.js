@@ -20,6 +20,7 @@ export const state = {
     // WebSocket
     ws: null,
     reconnectTimeout: null,
+    failedConnects: 0, // since the server last sent its state
 
     // UI interaction
     isDragging: false,
