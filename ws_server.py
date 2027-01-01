@@ -1550,9 +1550,10 @@ def lifecycle_snapshot(now_ns):
         expired = now_ns - confirmed_ns > LIFECYCLE_SNAPSHOT_MAX_AGE_NS
         if data is None or expired or data.get("shutdown_time") is not None:
             del _lifecycle_confirmed_ns[pid]
-            if (expired and pid in _lifecycle_awaiting_return
+            if (pid in _lifecycle_awaiting_return
                     and pid not in attrs_peer_id_to_ip):
-                # Never came back: nothing else would ever remove it.
+                # Never came back, or shut down without giving its IP: nothing
+                # else would ever remove it.
                 peer_lifecycle.pop(pid, None)
             _lifecycle_awaiting_return.discard(pid)
             continue
@@ -3906,6 +3907,9 @@ async def wait_for_db():
         if _db_wait_deadline is None:
             _db_wait_deadline = time.monotonic() + DB_WAIT_SECONDS
         await asyncio.sleep(0.5)
+        if time.monotonic() >= _db_wait_deadline:
+            # The next retry may be a minute off, and the lock already gone.
+            db._try_flush(even_if_early=True)
     _db_wait_deadline = None
 
 

@@ -454,6 +454,45 @@ def test_tailer_wait_is_bounded(live, clock, monkeypatch):
     lock.release()
 
 
+@pytest.mark.parametrize("reader", ["load_initial_state", "tail_log"])
+def test_a_lock_that_clears_late_in_the_wait_loses_no_rows(
+        live, clock, monkeypatch, reader):
+    """By then retries are a minute apart, and the next is due after the wait."""
+    lock = Lock(live.db.db_path)
+    freed_at = clock.now + 250
+
+    def on_nap():
+        nonlocal lock
+        if lock and clock.now >= freed_at:
+            assert live.db._retry_at > freed_at + 50  # else this tests nothing
+            lock.release()
+            lock = None
+
+    waited = read_with_small_buffers(live, clock, monkeypatch, on_nap, reader)
+    assert waited == live.DB_WAIT_SECONDS
+    live.db.flush()
+    assert len(stored(live.db)) == 30
+    assert live.db.write_health()["rows_dropped"] == 0
+    assert live._db_wait_deadline is None  # the next outage gets a full wait
+
+
+def test_the_last_try_of_a_wait_is_not_repeated_for_every_line(
+        live, clock, monkeypatch):
+    """Each try can block for the whole busy_timeout."""
+    lock = Lock(live.db.db_path)
+    start, tries, real_flush = clock.now, [], live.db.flush
+
+    def flush():
+        tries.append(clock.now - start)
+        real_flush()
+
+    monkeypatch.setattr(live.db, "flush", flush)
+    read_with_small_buffers(live, clock, monkeypatch, reader="tail_log")
+    assert tries.count(live.DB_WAIT_SECONDS) == 1
+    assert live.log_tail.offset == live.TELEMETRY_LOG.stat().st_size
+    lock.release()
+
+
 def test_tailer_does_not_wait_at_the_live_rate(live, clock, monkeypatch):
     """Nothing is gained: the unread lines go into the same buffers later, and
     clients would see the dashboard stand still."""

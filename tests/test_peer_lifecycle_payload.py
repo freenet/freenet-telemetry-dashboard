@@ -291,6 +291,33 @@ def test_a_shutdown_missed_while_down_is_applied_to_the_restored_peer(srv):
     assert srv.lifecycle_snapshot(NOW + 60) == {}
 
 
+def test_a_spared_peer_that_shuts_down_unseen_leaves_memory(srv):
+    # The sweep spared its record and forgot its IP, and a shutdown event gives
+    # none, so no later sweep would find it.
+    started(srv, "prod", ip="8.8.8.8")
+    restart(srv, srv.lifecycle_snapshot(NOW))
+    seen(srv, "prod", "8.8.8.8", last_seen=0)
+    srv.cleanup_stale_peers()
+    assert "prod" in srv.peer_lifecycle
+    srv.process_record(shutdown_record("prod"), store_history=False)
+    assert "prod" not in srv.attrs_peer_id_to_ip
+
+    assert srv.lifecycle_snapshot(NOW + 60) == {}
+    assert srv.peer_lifecycle == {}
+    assert srv._lifecycle_awaiting_return == set()
+
+
+def test_a_mapped_peer_that_shut_down_is_left_to_the_sweep(srv):
+    # Mapped at a non-public address, so still awaited.
+    started(srv, "prod", ip="8.8.8.8")
+    restart(srv, srv.lifecycle_snapshot(NOW))
+    srv.process_record(shutdown_record("prod"), store_history=False)
+    srv.attrs_peer_id_to_ip["prod"] = "10.0.0.5"
+
+    assert srv.lifecycle_snapshot(NOW + 60) == {}
+    assert "prod" in srv.peer_lifecycle
+
+
 def test_a_startup_replayed_after_restore_replaces_the_restored_record(srv):
     started(srv, "peerA", ip="8.8.8.8", version="0.2.89")
     restart(srv, srv.lifecycle_snapshot(NOW))
