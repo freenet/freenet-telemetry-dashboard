@@ -14,7 +14,7 @@ import orjson
 import backfill_db
 import telemetry_db
 from conftest import make_record
-from telemetry_db import MAX_FUTURE_SKEW_NS, TelemetryDB
+from telemetry_db import TelemetryDB
 
 HOUR_NS = 60 * 60 * 1_000_000_000
 YEAR_NS = 365 * 24 * HOUR_NS
@@ -55,7 +55,7 @@ class TestIngestDropsFutureRecords:
 
     def test_record_within_skew_is_kept(self, srv):
         """Ordinary clock skew (well under the limit) is still accepted."""
-        slightly_ahead = time.time_ns() + MAX_FUTURE_SKEW_NS // 2
+        slightly_ahead = time.time_ns() + 30 * 60 * 1_000_000_000
         assert srv.process_record(make_record(
             "get_terminal", slightly_ahead, tx_id="ok", outcome="success")) is not None
         srv.db.flush()
@@ -96,8 +96,8 @@ class TestReadsIgnoreStoredFutureRows:
             db.close()
 
     def test_active_contracts_window_is_anchored_to_real_rows(self, tmp_path):
-        """The default 7-day window was measured back from the newest event,
-        so one event dated years ahead emptied the rebuilt contract state."""
+        """The default 7-day window is measured back from the newest event,
+        so one event dated years ahead would leave it empty."""
         db = _open(tmp_path)
         try:
             now = time.time_ns()
@@ -179,5 +179,120 @@ def test_backfill_skips_future_records(tmp_path, monkeypatch):
         assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
         assert conn.execute(
             "SELECT tx_id FROM transactions").fetchall() == [("real",)]
+    finally:
+        conn.close()
+
+
+class TestReviewFollowUps:
+    def test_float_timestamp_is_guarded_too(self, srv):
+        rec = make_record("get_terminal", 0, tx_id="f", outcome="success")
+        rec["timeUnixNano"] = float(time.time_ns() + 2 * HOUR_NS)
+        assert srv.process_record(rec) is None
+        assert "f" not in srv.transactions
+
+    def test_netcheck_body_timestamp_is_guarded(self, srv):
+        now = time.time_ns()
+        assert srv.process_record(make_record(
+            "netcheck_run", now, run_id="r-future", scenario="s",
+            timestamp=now + YEAR_NS)) is None
+        srv.db.flush()
+        assert _count(srv.db, "check_runs") == 0
+        assert srv._future_skew_drops == 1
+
+    def test_check_state_ignores_stored_future_runs(self, tmp_path):
+        db = _open(tmp_path)
+        try:
+            now = time.time_ns()
+            db.insert_check_run({"run_id": "future", "scenario": "s",
+                                 "timestamp": now + YEAR_NS})
+            db.insert_check_run({"run_id": "real", "scenario": "s",
+                                 "timestamp": now - 1_000_000_000})
+            db.flush()
+            runs = db.get_check_state(run_limit=1)["runs"]
+            assert [r["run_id"] for r in runs] == ["real"]
+        finally:
+            db.close()
+
+    def test_sampled_events_on_a_small_table_ignore_future_rows(self, tmp_path):
+        db = _open(tmp_path)
+        try:
+            now = time.time_ns()
+            real = [now - 2_000_000_000, now - 1_000_000_000]
+            _store_event(db, now + 100 * YEAR_NS)
+            for ts in real:
+                _store_event(db, ts)
+            db.flush()
+            got = [e["timestamp"] for e in db.get_sampled_events(limit=100)]
+            assert got == real
+        finally:
+            db.close()
+
+    def test_startup_propagation_ignores_future_rows(self, srv):
+        now = time.time_ns()
+        future = now + 10 * YEAR_NS
+        for i, peer in enumerate(("p1", "p2", "p3")):
+            srv.db.insert_event({"timestamp": future + i, "event_type": "update_success",
+                                 "peer_id": peer, "contract_full": "CK",
+                                 "state_hash_after": "h1"})
+        srv.db.flush()
+        srv.precompute_propagation_from_db()
+        assert "CK" not in srv.contract_propagation
+
+    def test_restored_snapshot_drops_future_entries(self, srv):
+        now = time.time_ns()
+        future, real = now + YEAR_NS, now - 1_000_000_000
+        srv.contract_states.update({
+            "CK": {"fut": {"timestamp": future, "hash": "x"},
+                   "ok": {"timestamp": real, "hash": "y"}},
+            "CK2": {"fut": {"timestamp": future, "hash": "x"}},
+        })
+        srv.contract_propagation.update({
+            "A": {"first_seen": future, "last_seen": future, "peers": {}},
+            "B": {"first_seen": real, "last_seen": real, "peers": {}},
+        })
+        srv.drop_future_dated_snapshot_entries()
+        assert srv.contract_states == {"CK": {"ok": {"timestamp": real, "hash": "y"}}}
+        assert list(srv.contract_propagation) == ["B"]
+
+    def test_prune_keeps_rows_slightly_ahead(self, tmp_path):
+        """If this host's clock runs a few hours slow, current rows look
+        "future". Reads hide them, but prune() must not delete them."""
+        db = _open(tmp_path)
+        try:
+            ahead = time.time_ns() + 3 * HOUR_NS
+            _store_event(db, ahead)
+            db.flush()
+            db.prune()
+            assert _count(db, "events") == 1
+        finally:
+            db.close()
+
+
+def test_long_backfill_keeps_records_written_after_it_started(tmp_path, monkeypatch):
+    """The backfill reads to the log's moving end, so the future limit must
+    follow the clock rather than be fixed when the run starts."""
+    now = time.time_ns()
+    calls = []
+
+    def fake_limit(now_ns=None):
+        calls.append(1)
+        return now - 1 if len(calls) == 1 else now + HOUR_NS
+
+    log = tmp_path / "logs.jsonl"
+    with open(log, "wb") as f:
+        for ts, tx in ((now - 1_000_000_000, "early"), (now, "late")):
+            rec = make_record("get_terminal", ts, tx_id=tx, outcome="success")
+            f.write(orjson.dumps({"resourceLogs": [{"scopeLogs": [
+                {"logRecords": [rec]}]}]}) + b"\n")
+    db_path = tmp_path / "backfill.db"
+    monkeypatch.setattr(backfill_db, "TELEMETRY_LOG", log)
+    monkeypatch.setattr(backfill_db, "DB_PATH", str(db_path))
+    monkeypatch.setattr(backfill_db, "future_limit_ns", fake_limit)
+
+    backfill_db.main()
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2
     finally:
         conn.close()

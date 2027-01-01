@@ -90,6 +90,9 @@ def process_file(filepath, lifecycle, peer_ips):
 
                             timestamp = record.get("timeUnixNano", "0")
                             timestamp = int(timestamp) if isinstance(timestamp, str) else timestamp
+                            # Sender clock far ahead (MAX_FUTURE_SKEW_NS in telemetry_db.py).
+                            if timestamp - time.time_ns() > 3600 * 1_000_000_000:
+                                continue
 
                             if event_type == "peer_startup":
                                 version = body.get("version", "unknown")

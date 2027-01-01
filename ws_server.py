@@ -23,7 +23,7 @@ from atomic_write import atomic_write
 from log_tail import LogTail
 from net_util import PEER_PATTERN, addr_host, canonical_peer_id, is_public_ip
 from opt_in import GatewayJoins, opt_in_since_ns, resolve_gateways
-from telemetry_db import MAX_FUTURE_SKEW_NS, TelemetryDB, is_lock_error
+from telemetry_db import MAX_FUTURE_SKEW_NS, TelemetryDB, future_limit_ns, is_lock_error
 from collections import deque
 
 import orjson
@@ -798,6 +798,13 @@ def _get_or_create_bucket(timestamp_ns):
 _future_skew_drops = 0
 
 
+def too_far_ahead(timestamp, now_ns=None):
+    """Whether a numeric timestamp is later than ordinary clock skew allows."""
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+        return False
+    return timestamp > future_limit_ns(now_ns)
+
+
 def note_future_skew_drop(what):
     """Count one record dropped for a timestamp too far in the future."""
     global _future_skew_drops
@@ -827,12 +834,8 @@ def record_metric(event_type, timestamp_ns, latency_ms=None, peer_id=None,
     `outcome`/`is_sub_op`/`attempts` apply to get_terminal, the only GET event
     that reports what the requesting client actually saw.
     """
-    global _future_skew_drops
     if timestamp_ns - int(time.time() * 1_000_000_000) > METRICS_MAX_FUTURE_SKEW_NS:
-        _future_skew_drops += 1
-        if _future_skew_drops % 500 == 1:
-            print(f"[metrics] Dropped {_future_skew_drops} events with future/bogus "
-                  f"timestamps so far (e.g. {event_type} from {peer_id})", flush=True)
+        note_future_skew_drop(f"{event_type} from {peer_id}")
         return
     b = _get_or_create_bucket(timestamp_ns)
     if peer_id:
@@ -904,13 +907,12 @@ def _counter_delta(prev, curr):
 def record_hosting_eviction_deltas(timestamp_ns, idle_delta=0, budget_delta=0,
                                    cost_delta=0, resident_delta=0, now_ns=None):
     """Record monotonic eviction counter deltas into a 5-minute rolling bucket."""
-    global _future_skew_drops
     if isinstance(timestamp_ns, bool) or not isinstance(timestamp_ns, int):
         return
     if now_ns is None:
         now_ns = int(time.time() * 1_000_000_000)
     if timestamp_ns - now_ns > METRICS_MAX_FUTURE_SKEW_NS:
-        _future_skew_drops += 1
+        note_future_skew_drop("hosting eviction sample")
         return
     if timestamp_ns <= 0 or now_ns - timestamp_ns > _HOSTING_WINDOW_NS:
         return
@@ -1673,11 +1675,10 @@ def is_plausible_timestamp(timestamp, now_ns):
     A future timestamp would shut out every later honest sample, since only
     newer samples are accepted.
     """
-    global _future_skew_drops
     if isinstance(timestamp, bool) or not isinstance(timestamp, int):
         return False
     if timestamp - now_ns > METRICS_MAX_FUTURE_SKEW_NS:
-        _future_skew_drops += 1
+        note_future_skew_drop("periodic peer sample")
         return False
     return timestamp > 0 and now_ns - timestamp <= _HOSTING_WINDOW_NS
 
@@ -1913,6 +1914,31 @@ def cleanup_stale_propagation():
         print(f"[cleanup] Removed {len(stale_keys)} stale propagation entries")
 
 
+def drop_future_dated_snapshot_entries(now_ns=None):
+    """Drop restored contract state and propagation entries dated too far ahead.
+
+    Snapshots saved before ingest rejected such records can hold them, and
+    nothing would age them out: update_contract_state() accepts only newer
+    samples, and cleanup_stale_propagation() expires entries by age.
+    """
+    limit = future_limit_ns(now_ns)
+    dropped = 0
+    for ck in list(contract_states):
+        peers = contract_states[ck]
+        for pid in [p for p, e in peers.items() if (e.get("timestamp") or 0) > limit]:
+            del peers[pid]
+            dropped += 1
+        if not peers:
+            del contract_states[ck]
+    for ck in [k for k, p in contract_propagation.items()
+               if max(p.get("first_seen") or 0, p.get("last_seen") or 0) > limit]:
+        del contract_propagation[ck]
+        dropped += 1
+    if dropped:
+        print(f"Dropped {dropped} future-dated entries from the restored snapshot", flush=True)
+    return dropped
+
+
 def precompute_propagation_from_db():
     """Precompute propagation timelines from DB events on startup.
 
@@ -1930,10 +1956,10 @@ def precompute_propagation_from_db():
     rows = db.conn.execute("""
         SELECT contract_key, peer_id, timestamp_ns, data
         FROM events
-        WHERE timestamp_ns > ?
+        WHERE timestamp_ns > ? AND timestamp_ns <= ?
         AND event_type IN ('update_broadcast_applied', 'update_success', 'update_broadcast_emitted')
         ORDER BY timestamp_ns
-    """, (cutoff_ns,)).fetchall()
+    """, (cutoff_ns, future_limit_ns(now_ns))).fetchall()
 
     if not rows:
         return
@@ -2248,8 +2274,11 @@ def process_record(record, store_history=True):
     # A record from a sender with a wrong clock goes nowhere: stored, it would
     # sort ahead of all real history in every "most recent" query (see
     # MAX_FUTURE_SKEW_NS in telemetry_db.py).
-    if isinstance(timestamp, int) and timestamp - time.time_ns() > MAX_FUTURE_SKEW_NS:
-        note_future_skew_drop(attrs.get("event_type") or "record")
+    # A peer whose clock is that far ahead therefore drops out of the live
+    # view as well, as its timestamps would also corrupt last-seen ordering.
+    if too_far_ahead(timestamp):
+        note_future_skew_drop(
+            f"{attrs.get('event_type') or 'record'} from {attrs.get('peer_id')}")
         return None
 
     # Parse body
@@ -2280,6 +2309,13 @@ def process_record(record, store_history=True):
     # A new kind of check is a new `scenario` value, never a new event type.
     if event_type in ("netcheck_run", "netcheck_op"):
         body.setdefault("timestamp", timestamp)
+        # The stored time comes from the body, which the guard above did not see.
+        body_ts = body["timestamp"]
+        if isinstance(body_ts, str) and body_ts.isdigit():
+            body_ts = int(body_ts)
+        if too_far_ahead(body_ts):
+            note_future_skew_drop(f"{event_type} body timestamp")
+            return None
         if event_type == "netcheck_run":
             db.insert_check_run(body)
         else:
@@ -4099,6 +4135,7 @@ async def load_initial_state():
                 print(f"Restored {len(contract_propagation)} propagation entries from DB snapshot", flush=True)
             except Exception as e:
                 print(f"Failed to restore contract_propagation: {e}", flush=True)
+    drop_future_dated_snapshot_entries()
     global log_tail
     if log_tail is not None:
         log_tail.close()

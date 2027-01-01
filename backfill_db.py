@@ -91,9 +91,6 @@ def main():
 
     now_ns = int(time.time() * 1_000_000_000)
     cutoff = now_ns - HISTORY_HOURS * 60 * 60 * 1_000_000_000
-    # Records dated past this come from senders with wrong clocks; the live
-    # server drops them too (see MAX_FUTURE_SKEW_NS in telemetry_db.py).
-    future_limit = future_limit_ns(now_ns)
     print(f"Keeping events from last {HISTORY_HOURS} hours (cutoff: {time.ctime(cutoff / 1e9)})")
 
     # Delete existing DB and start fresh
@@ -150,7 +147,11 @@ def main():
                         ts_raw = record.get("timeUnixNano", "0")
                         ts = int(ts_raw) if isinstance(ts_raw, str) else ts_raw
 
-                        if ts < cutoff or ts > future_limit:
+                        # Records dated past future_limit_ns() come from senders
+                        # with wrong clocks; the live server drops them too. The
+                        # limit is read per record because this loop follows the
+                        # log's moving end and can run for more than an hour.
+                        if ts < cutoff or ts > future_limit_ns():
                             skipped += 1
                             continue
 
