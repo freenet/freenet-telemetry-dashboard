@@ -569,10 +569,11 @@ class TelemetryDB:
                 del buf[:excess]
             self._rows_dropped += excess
 
-    def _try_flush(self):
+    def _try_flush(self, even_if_early=False):
         """Flush from the ingest path: never raises, and backs off after a
-        failure, because each attempt can block for the whole busy_timeout."""
-        if time.monotonic() < self._retry_at:
+        failure, because each attempt can block for the whole busy_timeout.
+        `even_if_early` tries once without regard to that delay."""
+        if time.monotonic() < self._retry_at and not even_if_early:
             self._trim_buffers()
             return
         try:
