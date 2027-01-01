@@ -19,7 +19,7 @@ import orjson
 
 import ws_server
 from net_util import addr_host, is_public_ip
-from telemetry_db import SCHEMA_INDEXES, SCHEMA_TABLES
+from telemetry_db import SCHEMA_INDEXES, SCHEMA_TABLES, future_limit_ns
 
 TELEMETRY_LOG = Path("/mnt/media/freenet-telemetry/logs.jsonl")
 DB_PATH = "/var/www/freenet-dashboard/telemetry.db"
@@ -147,7 +147,11 @@ def main():
                         ts_raw = record.get("timeUnixNano", "0")
                         ts = int(ts_raw) if isinstance(ts_raw, str) else ts_raw
 
-                        if ts < cutoff:
+                        # Records dated past future_limit_ns() come from senders
+                        # with wrong clocks; the live server drops them too. The
+                        # limit is read per record because this loop follows the
+                        # log's moving end and can run for more than an hour.
+                        if ts < cutoff or ts > future_limit_ns():
                             skipped += 1
                             continue
 

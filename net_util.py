@@ -2,12 +2,30 @@
 
 Shared by ws_server.py, backfill_db.py and extract_version_history.py, which
 each used to keep their own filter and disagreed about which peers were real.
+Also holds the limit on future-dated timestamps they share.
 Standard library only, so the scripts can import it cheaply.
 """
 import ipaddress
 import os
 import re
+import time
 from functools import lru_cache
+
+# How far ahead of this machine's clock a timestamp may be and still count as
+# ordinary clock skew. Anything later is a sender with a wrong clock. Such rows
+# are never stored, and any already stored are ignored by the "most recent"
+# reads and deleted by prune(): those reads sort by timestamp descending, so
+# even a few hundred rows dated years ahead fill every slot and push out all
+# real history, and an age-based prune alone never reaches them.
+MAX_FUTURE_SKEW_NS = 60 * 60 * 1_000_000_000  # 1 hour
+
+
+def future_limit_ns(now_ns=None):
+    """Latest timestamp that is still plausible right now."""
+    if now_ns is None:
+        now_ns = time.time_ns()
+    return now_ns + MAX_FUTURE_SKEW_NS
+
 
 # Local development only: without this the filter below hides every node a
 # developer can run. In production it would let test/CI nodes into the topology.
