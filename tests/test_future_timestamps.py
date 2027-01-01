@@ -186,6 +186,14 @@ def test_backfill_skips_future_records(tmp_path, monkeypatch):
 
 
 class TestReviewFollowUps:
+    def test_future_record_with_numeric_peer_id_is_dropped(self, srv):
+        rec = make_record("get_terminal", time.time_ns() + 2 * HOUR_NS,
+                          tx_id="n", outcome="success")
+        rec["attributes"] = [a for a in rec["attributes"] if a["key"] != "peer_id"]
+        rec["attributes"].append({"key": "peer_id", "value": {"doubleValue": 1.5}})
+        assert srv.process_record(rec) is None
+        assert srv._future_skew_drops == 1
+
     def test_float_timestamp_is_guarded_too(self, srv):
         rec = make_record("get_terminal", 0, tx_id="f", outcome="success")
         rec["timeUnixNano"] = float(time.time_ns() + 2 * HOUR_NS)
@@ -211,9 +219,11 @@ class TestReviewFollowUps:
     def test_netcheck_with_current_text_timestamp_is_stored(self, srv, event_type, table):
         """Control for the test above: the same record, dated now, is stored."""
         now = time.time_ns()
-        assert srv.process_record(make_record(
+        event = srv.process_record(make_record(
             event_type, now, run_id="r", scenario="s",
-            timestamp=str(now - 1_000_000_000))) is not None
+            timestamp=str(now - 1_000_000_000)))
+        assert event is not None
+        assert event["timestamp"] == now - 1_000_000_000  # normalised to int
         srv.db.flush()
         assert _count(srv.db, table) == 1
 
@@ -221,9 +231,11 @@ class TestReviewFollowUps:
         """A bad value reaches the insert, which logs and skips it, rather
         than raising out of process_record and losing the rest of the line."""
         now = time.time_ns()
-        for bad in ("\u00b2", "9" * 5000):
-            srv.process_record(make_record(
+        for bad in ("\u00b2", "9" * 5000, "-" + "9" * 30):
+            event = srv.process_record(make_record(
                 "netcheck_run", now, run_id="r", scenario="s", timestamp=bad))
+            if event is not None:
+                srv.json_encode(event)  # the live broadcast must still encode
         srv.db.flush()
         assert _count(srv.db, "check_runs") == 0
 

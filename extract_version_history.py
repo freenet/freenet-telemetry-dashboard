@@ -11,8 +11,7 @@ import glob
 import time
 
 from atomic_write import atomic_write
-from net_util import PEER_PATTERN, canonical_peer_id, is_public_ip
-from telemetry_db import future_limit_ns
+from net_util import PEER_PATTERN, canonical_peer_id, future_limit_ns, is_public_ip
 
 TELEMETRY_DIR = "/mnt/media/freenet-telemetry"
 OUTPUT_FILE = "/var/www/freenet-dashboard/version_history.json"

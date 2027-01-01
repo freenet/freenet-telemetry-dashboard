@@ -2290,7 +2290,7 @@ def process_record(record, store_history=True):
     if too_far_ahead(timestamp):
         note_future_skew_drop(
             f"{attrs.get('event_type') or 'record'} from "
-            f"{canonical_peer_id(attrs.get('peer_id') or '')}")
+            f"{canonical_peer_id(str(attrs.get('peer_id') or ''))}")
         return None
 
     # Parse body
@@ -2329,7 +2329,8 @@ def process_record(record, store_history=True):
             except ValueError:
                 pass  # Left to the insert, which logs and skips it.
             else:
-                body["timestamp"] = body_ts
+                if -2**63 <= body_ts < 2**63:  # else the broadcast cannot encode it
+                    body["timestamp"] = body_ts
         if too_far_ahead(body_ts):
             note_future_skew_drop(f"{event_type} body timestamp")
             return None

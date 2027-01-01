@@ -18,6 +18,8 @@ from itertools import islice
 
 import orjson
 
+from net_util import MAX_FUTURE_SKEW_NS, future_limit_ns  # noqa: F401 (re-exported)
+
 # Overridable to run against a scratch database in local development.
 DEFAULT_DB_PATH = os.environ.get(
     "FREENET_DASHBOARD_DB", "/var/www/freenet-dashboard/telemetry.db")
@@ -255,21 +257,8 @@ SCHEMA_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_contract_reachability_last_nf ON contract_reachability(last_nf_after_ok_ns) WHERE last_nf_after_ok_ns IS NOT NULL",
 ]
 
-# How far ahead of this machine's clock a timestamp may be and still count as
-# ordinary clock skew. Anything later is a sender with a wrong clock. Such rows
-# are never stored, and any already stored are ignored by the "most recent"
-# reads and deleted by prune(): those reads sort by timestamp descending, so
-# even a few hundred rows dated years ahead fill every slot and push out all
-# real history, and an age-based prune alone never reaches them.
-MAX_FUTURE_SKEW_NS = 60 * 60 * 1_000_000_000  # 1 hour
-
-
-def future_limit_ns(now_ns=None):
-    """Latest timestamp that is still plausible right now."""
-    if now_ns is None:
-        now_ns = time.time_ns()
-    return now_ns + MAX_FUTURE_SKEW_NS
-
+# MAX_FUTURE_SKEW_NS and future_limit_ns() (imported above) live in
+# net_util.py so that the standard-library-only scripts can use them too.
 
 # prune() deletes only rows more than this far ahead. The margin is wider than
 # MAX_FUTURE_SKEW_NS so that a host clock running a few hours slow (say, before

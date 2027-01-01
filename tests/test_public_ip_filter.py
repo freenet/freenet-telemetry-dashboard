@@ -363,6 +363,18 @@ def test_a_corrupt_byte_does_not_end_the_file(tmp_path):
     assert set(lifecycle) == {"P"}
 
 
+def test_script_runs_without_third_party_modules():
+    """The script runs under the host's system Python, which lacks orjson."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    subprocess.run(
+        [sys.executable, "-c",
+         "import sys; sys.modules['orjson'] = None; import extract_version_history"],
+        cwd=root, check=True)
+
+
 def test_a_startup_dated_far_ahead_is_skipped(tmp_path):
     log = tmp_path / "logs.jsonl"
     year_ns = 365 * 24 * 3600 * 1_000_000_000
