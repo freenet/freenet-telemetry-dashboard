@@ -275,6 +275,8 @@ def future_limit_ns(now_ns=None):
 # MAX_FUTURE_SKEW_NS so that a host clock running a few hours slow (say, before
 # time sync after a reboot) cannot delete current rows. Rows in between are
 # hidden by the reads and age out normally once the clock passes them.
+# Ingest has no such margin: while the host clock is more than an hour slow,
+# process_record() drops current records too (see the comment there).
 PRUNE_MAX_FUTURE_NS = 24 * 60 * 60 * 1_000_000_000  # 24 hours
 
 # prune() batches, parameterised (older_than, newer_than, limit). Both halves of
@@ -878,14 +880,17 @@ class TelemetryDB:
     def get_time_range(self):
         """Get (min_timestamp, max_timestamp) from events table.
         Uses two ORDER BY LIMIT 1 queries that leverage idx_events_ts index."""
+        limit = future_limit_ns()
         row = self.conn.execute(
-            "SELECT timestamp_ns FROM events ORDER BY timestamp_ns ASC LIMIT 1"
+            "SELECT timestamp_ns FROM events WHERE timestamp_ns <= ? "
+            "ORDER BY timestamp_ns ASC LIMIT 1",
+            (limit,),
         ).fetchone()
         min_ts = row[0] if row else 0
         row = self.conn.execute(
             "SELECT timestamp_ns FROM events WHERE timestamp_ns <= ? "
             "ORDER BY timestamp_ns DESC LIMIT 1",
-            (future_limit_ns(),),
+            (limit,),
         ).fetchone()
         max_ts = row[0] if row else 0
         return (min_ts, max_ts)
@@ -1603,7 +1608,8 @@ class TelemetryDB:
             else:
                 ops = []
             scenarios = [r[0] for r in self.conn.execute(
-                "SELECT DISTINCT scenario FROM check_runs ORDER BY scenario")]
+                "SELECT DISTINCT scenario FROM check_runs WHERE timestamp_ns <= ? "
+                "ORDER BY scenario", (future_limit_ns(),))]
             return {"runs": runs, "ops": ops, "scenarios": scenarios}
         except Exception as e:
             print(f"[db] get_check_state error: {e}")

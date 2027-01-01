@@ -6,10 +6,12 @@ the slots meant for real history, and an age-based prune never removes them.
 These tests pin the three layers of the handling: ingest drops such records,
 the read paths ignore any already stored, and prune() deletes them.
 """
+import asyncio
 import sqlite3
 import time
 
 import orjson
+import pytest
 
 import backfill_db
 import telemetry_db
@@ -190,26 +192,53 @@ class TestReviewFollowUps:
         assert srv.process_record(rec) is None
         assert "f" not in srv.transactions
 
-    def test_netcheck_body_timestamp_is_guarded(self, srv):
+    @pytest.mark.parametrize("event_type,table", [
+        ("netcheck_run", "check_runs"), ("netcheck_op", "check_ops")])
+    @pytest.mark.parametrize("as_sent", [
+        lambda ts: ts, str, lambda ts: f"+{ts}", lambda ts: f" {ts}"],
+        ids=["int", "str", "plus", "space"])
+    def test_netcheck_body_timestamp_is_guarded(self, srv, event_type, table, as_sent):
         now = time.time_ns()
         assert srv.process_record(make_record(
-            "netcheck_run", now, run_id="r-future", scenario="s",
-            timestamp=now + YEAR_NS)) is None
+            event_type, now, run_id="r-future", scenario="s",
+            timestamp=as_sent(now + YEAR_NS))) is None
+        srv.db.flush()
+        assert _count(srv.db, table) == 0
+        assert srv._future_skew_drops == 1
+
+    @pytest.mark.parametrize("event_type,table", [
+        ("netcheck_run", "check_runs"), ("netcheck_op", "check_ops")])
+    def test_netcheck_with_current_text_timestamp_is_stored(self, srv, event_type, table):
+        """Control for the test above: the same record, dated now, is stored."""
+        now = time.time_ns()
+        assert srv.process_record(make_record(
+            event_type, now, run_id="r", scenario="s",
+            timestamp=str(now - 1_000_000_000))) is not None
+        srv.db.flush()
+        assert _count(srv.db, table) == 1
+
+    def test_malformed_netcheck_body_timestamp_does_not_raise(self, srv):
+        """A bad value reaches the insert, which logs and skips it, rather
+        than raising out of process_record and losing the rest of the line."""
+        now = time.time_ns()
+        for bad in ("\u00b2", "9" * 5000):
+            srv.process_record(make_record(
+                "netcheck_run", now, run_id="r", scenario="s", timestamp=bad))
         srv.db.flush()
         assert _count(srv.db, "check_runs") == 0
-        assert srv._future_skew_drops == 1
 
     def test_check_state_ignores_stored_future_runs(self, tmp_path):
         db = _open(tmp_path)
         try:
             now = time.time_ns()
-            db.insert_check_run({"run_id": "future", "scenario": "s",
+            db.insert_check_run({"run_id": "future", "scenario": "s-future",
                                  "timestamp": now + YEAR_NS})
             db.insert_check_run({"run_id": "real", "scenario": "s",
                                  "timestamp": now - 1_000_000_000})
             db.flush()
-            runs = db.get_check_state(run_limit=1)["runs"]
-            assert [r["run_id"] for r in runs] == ["real"]
+            state = db.get_check_state(run_limit=1)
+            assert [r["run_id"] for r in state["runs"]] == ["real"]
+            assert state["scenarios"] == ["s"]
         finally:
             db.close()
 
@@ -224,6 +253,15 @@ class TestReviewFollowUps:
             db.flush()
             got = [e["timestamp"] for e in db.get_sampled_events(limit=100)]
             assert got == real
+        finally:
+            db.close()
+
+    def test_time_range_of_only_future_rows_is_empty(self, tmp_path):
+        db = _open(tmp_path)
+        try:
+            _store_event(db, time.time_ns() + 100 * YEAR_NS)
+            db.flush()
+            assert db.get_time_range() == (0, 0)
         finally:
             db.close()
 
@@ -248,22 +286,45 @@ class TestReviewFollowUps:
         })
         srv.contract_propagation.update({
             "A": {"first_seen": future, "last_seen": future, "peers": {}},
-            "B": {"first_seen": real, "last_seen": real, "peers": {}},
+            "B": {"first_seen": real, "last_seen": real, "peers": {},
+                  "previous": {"first_seen": future, "last_seen": future}},
         })
         srv.drop_future_dated_snapshot_entries()
         assert srv.contract_states == {"CK": {"ok": {"timestamp": real, "hash": "y"}}}
         assert list(srv.contract_propagation) == ["B"]
+        assert srv.contract_propagation["B"]["previous"] is None
+
+    def test_startup_drops_future_snapshot_entries(self, srv, monkeypatch):
+        class NoLog:  # stops load_initial_state before it reads any log
+            def open(self):
+                return False
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(srv, "log_tail", None)
+        monkeypatch.setattr(srv, "open_log_tail", NoLog)
+        future = time.time_ns() + YEAR_NS
+        srv.db.set_meta("contract_states", orjson.dumps(
+            {"CK": {"fut": {"timestamp": future, "hash": "x"}}}).decode())
+        srv.db.set_meta("contract_propagation", orjson.dumps(
+            {"A": {"first_seen": future, "last_seen": future, "peers": {}}}).decode())
+        asyncio.run(srv.load_initial_state())
+        assert srv.contract_states == {}
+        assert srv.contract_propagation == {}
 
     def test_prune_keeps_rows_slightly_ahead(self, tmp_path):
         """If this host's clock runs a few hours slow, current rows look
         "future". Reads hide them, but prune() must not delete them."""
         db = _open(tmp_path)
         try:
-            ahead = time.time_ns() + 3 * HOUR_NS
-            _store_event(db, ahead)
+            now = time.time_ns()
+            _store_event(db, now + 3 * HOUR_NS)
+            _store_event(db, now + 30 * HOUR_NS)  # past the 24h margin
             db.flush()
             db.prune()
-            assert _count(db, "events") == 1
+            assert db.conn.execute("SELECT timestamp_ns FROM events").fetchall() == [
+                (now + 3 * HOUR_NS,)]
         finally:
             db.close()
 

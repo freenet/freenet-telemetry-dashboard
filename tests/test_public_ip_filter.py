@@ -363,6 +363,16 @@ def test_a_corrupt_byte_does_not_end_the_file(tmp_path):
     assert set(lifecycle) == {"P"}
 
 
+def test_a_startup_dated_far_ahead_is_skipped(tmp_path):
+    log = tmp_path / "logs.jsonl"
+    year_ns = 365 * 24 * 3600 * 1_000_000_000
+    write_log(log, [
+        lifecycle_record(5, "peer_startup", "P", version="1.0"),
+        lifecycle_record(time.time_ns() + year_ns, "peer_startup", "Q", version="1.0"),
+    ])
+    assert set(scan(log)[0]) == {"P"}
+
+
 def test_a_later_public_ip_replaces_a_private_one(tmp_path):
     log = tmp_path / "logs.jsonl"
     write_log(log, [

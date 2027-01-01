@@ -1922,6 +1922,10 @@ def drop_future_dated_snapshot_entries(now_ns=None):
     samples, and cleanup_stale_propagation() expires entries by age.
     """
     limit = future_limit_ns(now_ns)
+
+    def ahead(wave):
+        return max(wave.get("first_seen") or 0, wave.get("last_seen") or 0) > limit
+
     dropped = 0
     for ck in list(contract_states):
         peers = contract_states[ck]
@@ -1930,10 +1934,14 @@ def drop_future_dated_snapshot_entries(now_ns=None):
             dropped += 1
         if not peers:
             del contract_states[ck]
-    for ck in [k for k, p in contract_propagation.items()
-               if max(p.get("first_seen") or 0, p.get("last_seen") or 0) > limit]:
+    for ck in [k for k, p in contract_propagation.items() if ahead(p)]:
         del contract_propagation[ck]
         dropped += 1
+    for prop in contract_propagation.values():
+        prev = prop.get("previous")
+        if isinstance(prev, dict) and ahead(prev):
+            prop["previous"] = None
+            dropped += 1
     if dropped:
         print(f"Dropped {dropped} future-dated entries from the restored snapshot", flush=True)
     return dropped
@@ -2276,9 +2284,13 @@ def process_record(record, store_history=True):
     # MAX_FUTURE_SKEW_NS in telemetry_db.py).
     # A peer whose clock is that far ahead therefore drops out of the live
     # view as well, as its timestamps would also corrupt last-seen ordering.
+    # The same happens to every record while this host's clock is more than
+    # an hour slow; they stay in the raw log, and backfill_db.py can recover
+    # them (see PRUNE_MAX_FUTURE_NS in telemetry_db.py).
     if too_far_ahead(timestamp):
         note_future_skew_drop(
-            f"{attrs.get('event_type') or 'record'} from {attrs.get('peer_id')}")
+            f"{attrs.get('event_type') or 'record'} from "
+            f"{canonical_peer_id(attrs.get('peer_id') or '')}")
         return None
 
     # Parse body
@@ -2311,8 +2323,13 @@ def process_record(record, store_history=True):
         body.setdefault("timestamp", timestamp)
         # The stored time comes from the body, which the guard above did not see.
         body_ts = body["timestamp"]
-        if isinstance(body_ts, str) and body_ts.isdigit():
-            body_ts = int(body_ts)
+        if isinstance(body_ts, str):
+            try:
+                body_ts = int(body_ts)
+            except ValueError:
+                pass  # Left to the insert, which logs and skips it.
+            else:
+                body["timestamp"] = body_ts
         if too_far_ahead(body_ts):
             note_future_skew_drop(f"{event_type} body timestamp")
             return None

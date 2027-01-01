@@ -12,6 +12,7 @@ import time
 
 from atomic_write import atomic_write
 from net_util import PEER_PATTERN, canonical_peer_id, is_public_ip
+from telemetry_db import future_limit_ns
 
 TELEMETRY_DIR = "/mnt/media/freenet-telemetry"
 OUTPUT_FILE = "/var/www/freenet-dashboard/version_history.json"
@@ -90,8 +91,7 @@ def process_file(filepath, lifecycle, peer_ips):
 
                             timestamp = record.get("timeUnixNano", "0")
                             timestamp = int(timestamp) if isinstance(timestamp, str) else timestamp
-                            # Sender clock far ahead (MAX_FUTURE_SKEW_NS in telemetry_db.py).
-                            if timestamp - time.time_ns() > 3600 * 1_000_000_000:
+                            if timestamp > future_limit_ns():  # sender clock far ahead
                                 continue
 
                             if event_type == "peer_startup":
