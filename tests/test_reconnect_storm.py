@@ -159,7 +159,7 @@ def test_updates_arrive_once_and_after_the_state_and_history(live, monkeypatch):
 
 def test_a_build_keeps_the_updates_of_clients_with_an_older_state(live):
     async def run():
-        older, newer = live.ClientHandler(None), live.ClientHandler(None)
+        older, newer = live.ClientHandler(object()), live.ClientHandler(object())
         live.clients.update({older, newer})
         await live.shared_network_state(older)
         await live.broadcast({"type": "resource"})

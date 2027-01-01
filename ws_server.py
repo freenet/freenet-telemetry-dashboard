@@ -3514,7 +3514,8 @@ async def _build_shared_state():
     # No await from here on. Whoever joined is already in `clients`, so it is
     # queued every update that this build is too early for. What is queued now
     # must go: the build contains it, and the browser would undo newer changes
-    # or count a check twice. Later arrivals need a later build.
+    # or count a check twice. Only its timeline events are lost, as are all
+    # others since the last history refresh. Later arrivals need a later build.
     _state_build = None
     for client in _state_waiters:
         client.discard_queued()
