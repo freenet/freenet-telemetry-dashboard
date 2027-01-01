@@ -30,6 +30,7 @@ def live(srv, monkeypatch):
     monkeypatch.setattr(srv, "clients", set())
     monkeypatch.setattr(srv, "_state_build", None, raising=False)
     monkeypatch.setattr(srv, "_next_state_build", 0.0, raising=False)
+    monkeypatch.setattr(srv, "_state_waiters", [], raising=False)
     monkeypatch.setattr(srv, "_history_ready", asyncio.Event(), raising=False)
     monkeypatch.setattr(srv, "_history_cache", None)
     srv.builds = builds
@@ -39,6 +40,10 @@ def live(srv, monkeypatch):
 def set_history(srv, history='{"type":"history"}'):
     srv._history_cache = history
     srv._history_ready.set()
+
+
+def shared_state(srv):
+    return srv.shared_network_state(srv.ClientHandler(None))
 
 
 def serve(srv):
@@ -87,7 +92,7 @@ def test_builds_leave_the_event_loop_most_of_the_time(live, monkeypatch):
 
     async def run():
         for _ in range(3):
-            await live.shared_network_state()
+            await shared_state(live)
 
     asyncio.run(run())
     gaps = [b - a for a, b in zip(live.builds, live.builds[1:])]
@@ -97,7 +102,7 @@ def test_builds_leave_the_event_loop_most_of_the_time(live, monkeypatch):
 def test_the_gap_between_builds_is_limited(live, monkeypatch):
     monkeypatch.setattr(live, "STATE_BUILD_MAX_GAP_S", 0.05)
     monkeypatch.setattr(live, "get_network_state", lambda: time.sleep(0.1) or {"a": 1})
-    asyncio.run(live.shared_network_state())
+    asyncio.run(shared_state(live))
     assert live._next_state_build - time.monotonic() <= 0.05
 
 
@@ -107,9 +112,9 @@ def test_a_failed_build_does_not_stop_the_next(live, monkeypatch):
     async def run():
         monkeypatch.setattr(live, "get_network_state", lambda: 1 / 0)
         with pytest.raises(ZeroDivisionError):
-            await live.shared_network_state()
+            await shared_state(live)
         monkeypatch.setattr(live, "get_network_state", good)
-        return await live.shared_network_state()
+        return await shared_state(live)
 
     assert orjson.loads(asyncio.run(run()))["type"] == "state"
 
@@ -117,8 +122,8 @@ def test_a_failed_build_does_not_stop_the_next(live, monkeypatch):
 def test_a_client_that_leaves_does_not_cancel_the_build(live):
     async def run():
         live._next_state_build = time.monotonic() + 0.2
-        leaving = asyncio.create_task(live.shared_network_state())
-        staying = asyncio.create_task(live.shared_network_state())
+        leaving = asyncio.create_task(shared_state(live))
+        staying = asyncio.create_task(shared_state(live))
         await asyncio.sleep(0.05)
         leaving.cancel()
         return await staying
@@ -127,20 +132,41 @@ def test_a_client_that_leaves_does_not_cancel_the_build(live):
     assert len(live.builds) == 1
 
 
-def test_updates_while_waiting_arrive_after_the_state(live):
+def test_updates_arrive_once_and_after_the_state_and_history(live, monkeypatch):
+    """The state contains what came before it, and the browser clears its events
+    when the history arrives."""
+    def build():
+        live.builds.append(1)
+        # The first update after the build, before the state can have been sent.
+        for client in live.clients:
+            client.enqueue('{"type":"after"}')
+        return {"type": "state"}
+
+    monkeypatch.setattr(live, "get_network_state", build)
+
     async def run():
         set_history(live)
         live._next_state_build = time.monotonic() + 0.5
         async with serve(live) as server, connect(server) as ws:
             while not live.clients:
                 await asyncio.sleep(0.01)
-            await live.broadcast({"type": "resource"})
+            await live.broadcast({"type": "before"})
             assert not live.builds
             return [(await receive(ws))["type"] for _ in range(3)]
 
-    got = asyncio.run(run())
-    assert got[0] == "state"
-    assert sorted(got[1:]) == ["history", "resource"]
+    assert asyncio.run(run()) == ["state", "history", "after"]
+
+
+def test_a_build_keeps_the_updates_of_clients_with_an_older_state(live):
+    async def run():
+        older, newer = live.ClientHandler(None), live.ClientHandler(None)
+        live.clients.update({older, newer})
+        await live.shared_network_state(older)
+        await live.broadcast({"type": "resource"})
+        await live.shared_network_state(newer)
+        return older.queue.qsize(), newer.queue.qsize()
+
+    assert asyncio.run(run()) == (1, 0)
 
 
 def test_clients_wait_for_the_first_history_instead_of_building_it(live, monkeypatch):
@@ -166,15 +192,20 @@ def test_clients_wait_for_the_first_history_instead_of_building_it(live, monkeyp
     assert len(calls) == 1
 
 
-def test_a_client_does_not_wait_forever_for_a_history(live, monkeypatch):
-    monkeypatch.setattr(live, "HISTORY_WAIT_SECONDS", 0.1)
-
+def test_a_client_that_leaves_before_the_first_history_frees_its_slot(live):
     async def run():
-        async with serve(live) as server, connect(server) as ws:
-            assert (await receive(ws))["type"] == "state"
-            with pytest.raises(websockets.exceptions.ConnectionClosedError):
-                await receive(ws)
-        assert not live.clients
+        async with serve(live) as server:
+            async with connect(server) as ws:
+                assert (await receive(ws))["type"] == "state"
+                await live.broadcast({"type": "resource"})
+                assert (await receive(ws))["type"] == "resource"
+                assert live.clients
+            try:
+                async with asyncio.timeout(5):
+                    while live.clients:
+                        await asyncio.sleep(0.01)
+            finally:
+                live._history_ready.set()  # or a failure here would hang
 
     asyncio.run(run())
 

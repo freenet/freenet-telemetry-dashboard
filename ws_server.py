@@ -520,6 +520,10 @@ class ClientHandler:
         except websockets.exceptions.ConnectionClosed:
             raise
 
+    def discard_queued(self):
+        while not self.queue.empty():
+            self.queue.get_nowait()
+
     async def close(self):
         """Shut down the sender task."""
         self._closed = True
@@ -3500,6 +3504,7 @@ STATE_BUILD_GAP_FACTOR = 4
 STATE_BUILD_MAX_GAP_S = 10.0
 
 _state_build = None  # the task that clients now connecting wait for
+_state_waiters = []  # the ClientHandlers of those clients
 _next_state_build = 0.0  # time.monotonic() before which no build starts
 
 
@@ -3507,9 +3512,13 @@ async def _build_shared_state():
     global _state_build, _next_state_build
     await asyncio.sleep(max(0.0, _next_state_build - time.monotonic()))
     # No await from here on. Whoever joined is already in `clients`, so it is
-    # queued every update that this build is too early for. Later arrivals need
-    # a later build.
+    # queued every update that this build is too early for. What is queued now
+    # must go: the build contains it, and the browser would undo newer changes
+    # or count a check twice. Later arrivals need a later build.
     _state_build = None
+    for client in _state_waiters:
+        client.discard_queued()
+    _state_waiters.clear()
     t0 = time.monotonic()
     try:
         return json_encode(get_network_state())
@@ -3519,16 +3528,17 @@ async def _build_shared_state():
             STATE_BUILD_MAX_GAP_S, (now - t0) * STATE_BUILD_GAP_FACTOR)
 
 
-async def shared_network_state():
+async def shared_network_state(client):
     """get_network_state() as JSON, built once for all clients that are waiting.
 
     A build blocks the event loop for about a second on a busy network. When each
     client had its own, a proxy reload that made 40 browsers reconnect at once
     kept the loop so busy that handshakes timed out, the browsers tried again,
-    and it stayed that way for an hour (2027-01-01). The caller must be in
-    `clients` already.
+    and it stayed that way for an hour (2027-01-01). `client` must be in
+    `clients` already, and must not have been started.
     """
     global _state_build
+    _state_waiters.append(client)
     if _state_build is None:
         _state_build = asyncio.create_task(_build_shared_state())
     # Shielded, so that one client going away does not cancel it for the rest.
@@ -3618,7 +3628,6 @@ def json_encode(obj):
 _history_cache: str | None = None
 _history_ready = asyncio.Event()  # set once there is a _history_cache
 HISTORY_CACHE_INTERVAL_SECONDS = 30
-HISTORY_WAIT_SECONDS = 300  # for a client that connects before the first one
 
 
 def _build_history_in_thread(db_path, presence_snapshot):
@@ -3677,6 +3686,17 @@ async def refresh_history_cache():
         print(f"[cache] History cache refreshed: {len(cached):,} bytes in {dt:.1f}s", flush=True)
     except Exception as e:
         print(f"[cache] Error refreshing history cache: {e}", flush=True)
+
+
+async def first_history_or_closed(websocket):
+    """Wait until there is a _history_cache, or until the client has gone."""
+    waits = [asyncio.ensure_future(w)
+             for w in (_history_ready.wait(), websocket.wait_closed())]
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for w in waits:
+            w.cancel()
 
 
 async def periodic_history_cache():
@@ -4043,7 +4063,7 @@ async def handle_client(websocket):
 
     try:
         # Send current network state with client identification (direct send, not queued)
-        shared = await shared_network_state()
+        shared = await shared_network_state(handler)
         own = json_encode({
             "your_ip_hash": client_ip_hash,
             "your_peer_id": client_peer_id,
@@ -4064,8 +4084,10 @@ async def handle_client(websocket):
         # Send event history for time-travel (direct send, not queued)
         # After a restart, wait for periodic_history_cache() to build the first one.
         # When each client built its own, they slowed each other down for minutes.
-        # The limit frees the slot of a client that left if building keeps failing.
-        await asyncio.wait_for(_history_ready.wait(), HISTORY_WAIT_SECONDS)
+        if not _history_cache:
+            await first_history_or_closed(websocket)
+            if not _history_cache:
+                return
         await handler.send_direct(_history_cache)
 
         # Keep connection alive and handle messages
